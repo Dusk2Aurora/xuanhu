@@ -86,4 +86,27 @@ if (!issues.length) {
   uniq.slice(0, 40).forEach(x => console.log('  ·', x));
   if (uniq.length > 40) console.log(`  … 其余 ${uniq.length - 40} 条`);
 }
-process.exit(0);
+// 可选的全目录交叉检查：每次使用新床位，避免前一个条目污染结果。
+if (process.argv.includes('--all-routes')) {
+  const assert = require('node:assert/strict');
+  const keys = ['na', 'k', 'glu', 'pao2', 'paco2', 'coag', 'lac', 'cr', 'hb', 'co', 'map', 'ph', 'temp'];
+  let orders = 0, steps = 0;
+  for (const module of G.MODULES) {
+    const spec = G.generate(2, 43, [module.id]);
+    for (const item of SUB.ALL) {
+      for (const route of item.routes || [{ r: item.route, d: item.dose }]) {
+        const S = E.create(spec);
+        const label = [module.id, item.id, route.r].join('/');
+        assert.ok(E.give(S, item.id, route.d ?? item.dose, route.r) > 0, label);
+        orders++;
+        for (let minute = 0; minute < 5 && S.running; minute++) {
+          E.tick(S, 60);
+          G.step(S, 60, E);
+          steps++;
+          for (const key of keys) assert.ok(Number.isFinite(S[key]), label + ' ' + key);
+        }
+      }
+    }
+  }
+  console.log(`全目录交叉检查：${orders} 次独立给药，${steps} 个模拟分钟，${keys.length} 项生理量均为有限值。`);
+}

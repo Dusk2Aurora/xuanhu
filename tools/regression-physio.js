@@ -90,6 +90,16 @@ for (const recovering of [false, true]) {
   assert.ok(Math.abs(results[0] - results[1]) < 1e-10);
 }
 
+{
+  const S = E.create(G.generate(2, 43, ['tca']));
+  const load = S.tca;
+  assert.ok(load > 0.35);
+  E.ACTIONS.hemoperfusion.apply(S);
+  assert.equal(S.tca, load);
+  assert.match(S.log.at(-1)[1], /三环类.*不推荐体外清除/);
+  assert.equal(S.log.at(-1)[2], 'warn');
+}
+
 const out = [];
 function check(name, ok, detail) { out.push({ name, ok, detail }); }
 

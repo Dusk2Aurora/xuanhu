@@ -581,6 +581,7 @@ const ACTIONS = {
     name: '急诊 PCI（冠脉再通）', cost: 2600,
     desc: '急性 ST 段抬高心梗的确定性治疗：开通罪犯血管、挽救濒死心肌。时间就是心肌。',
     apply: (S) => {
+      if (S.reperfused) { S.log.push(['操作', '冠脉已再通，继续术后观察', 'info']); return; }
       if ((S.stemi || 0) > 0.1) {
         if (!resolveProcedure(S, 'pci', ACTIONS.pci.name, ACTIONS.pci.cost, 0.07).ok) return;
         S.stemi = Math.max(0, (S.stemi || 0) * 0.15);
@@ -631,14 +632,10 @@ const ACTIONS = {
   },
   hemoperfusion: {
     name: '血液灌流', cost: 900,
-    desc: '活性炭吸附，用于三环类、百草枯等可吸附毒物；对酒精、电解质无效。',
+    desc: '通过吸附柱清除特定毒物。三环类抗抑郁药中毒不推荐血液灌流。',
     apply: (S) => {
-      if ((S.tca || 0) > 0.05) {
-        S.tca = Math.max(0, (S.tca || 0) - 0.35);
-        S.log.push(['操作', '血液灌流 → 血中毒物浓度下降', 'good']);
-      } else {
-        deductActionScore(S, 3, '血液灌流 → 无适应证（该毒物不可吸附）');
-      }
+      const reason = S.tca > 0 ? '三环类抗抑郁药中毒不推荐体外清除' : '当前无血液灌流指征';
+      deductActionScore(S, 3, '血液灌流未启动：' + reason);
     },
   },
 

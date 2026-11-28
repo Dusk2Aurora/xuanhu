@@ -1,8 +1,9 @@
-/* 科学性审计：扫全部病例 × 全部药物，检查数值是否越出人体可能的范围
+/* 科学性审计：分别抽检病例进程与药库途径，检查数值是否越出人体可能的范围
    目的不是"证明对"，而是把"不可能发生的数值"挑出来人工复核。 */
 const path = require('path');
 process.chdir(path.resolve(__dirname, '..'));
 require('../prototype/substances.js');
+require('../prototype/traits.js');
 require('../prototype/generator.js');
 const E = require('../prototype/engine.js');
 const G = globalThis.CASEGEN, SUB = globalThis.SUBSTANCES;
@@ -18,16 +19,21 @@ const LIMITS = {
 const issues = [];
 function check(tag, key, v) {
   const lim = LIMITS[key];
-  if (lim == null || v == null || !isFinite(v)) return;
-  if (v < lim[0] || v > lim[1]) issues.push(`${tag} ${key}=${(+v).toFixed(2)} 超出 [${lim[0]}, ${lim[1]}]`);
+  if (!Number.isFinite(v)) {
+    issues.push(`${tag} ${key} 无有效数值：${v}`);
+    return;
+  }
+  if (v < lim[0] || v > lim[1]) issues.push(`${tag} ${key}=${v.toFixed(4)} 超出 [${lim[0]}, ${lim[1]}]`);
 }
 
-/* ① 每个模块：开局 + 前 8 小时（不处理/标准处理）全程抽检 */
+/* ① 每个模块：开局 + 前 8 小时（不处理）全程抽检 */
 let cases = 0, samples = 0;
 for (const m of G.MODULES) {
   for (const seed of [11, 42, 99]) {
     const S = E.create(G.generate(2, seed, [m.id]));
     cases++;
+    const discharge = E.dischargeCheck(S);
+    if (!discharge.ok && !discharge.reasons.length) issues.push(`${m.id}/${seed} 未提供出院受阻原因`);
     const snap = () => {
       const b = E.bp(S);
       /* 濒死/已死的读数不算"不可能"，跳过 */
@@ -47,17 +53,15 @@ for (const m of G.MODULES) {
   }
 }
 
-/* ② 药物剂量合理性：单次剂量不得超过常见上限的 5 倍 */
-const DOSE_MAX = { unit: 'mg', max: 2000 }, DOSE_MAX_U = { unit: 'U', max: 400 };
+/* ② 逐途径检查默认剂量，粗略数值界限用于筛查。 */
 for (const d of SUB.DRUGS) {
-  const r = (d.routes && d.routes[0]) || {};
-  const dose = r.d;
-  if (dose == null) continue;
-  const u = r.u || d.unit || '';
-  if (u === 'mg' && dose > 2000) issues.push(`药物 ${d.n} 单次 ${dose} mg 偏大`);
-  if (u === 'U' && dose > 10000) issues.push(`药物 ${d.n} 单次 ${dose} U 偏大`);   /* 肝素 5000 U 冲击属常规 */
-  if (u === 'mL' && dose > 2000) issues.push(`药物 ${d.n} 单次 ${dose} mL 偏大`);
-  if (dose <= 0) issues.push(`药物 ${d.n} 剂量非正数`);
+  for (const r of d.routes || []) {
+    const dose = r.d ?? d.dose;
+    const unit = r.u || d.unit;
+    if (!Number.isFinite(dose) || dose <= 0) issues.push(`药物 ${d.n} ${r.r} 剂量无效：${dose}`);
+    const limit = { mg: 2000, U: 10000, mL: 2000 }[unit];
+    if (dose > limit) issues.push(`药物 ${d.n} ${r.r} 单次 ${dose} ${unit} 偏大`);
+  }
 }
 
 /* ③ 每个药物必须有单位与给药途径 */
@@ -66,11 +70,10 @@ for (const d of SUB.DRUGS) {
   if (!d.routes || !d.routes.length) issues.push(`药物 ${d.n} 缺给药途径`);
 }
 
-/* ④ 每个模块必须有主诉、目标、判据、提示 */
+/* ④ 每个模块必须有主诉、目标、提示 */
 for (const m of G.MODULES) {
   if (!m.complaint) issues.push(`病例 ${m.id} 缺主诉`);
   if (!m.goal || !m.goal.length) issues.push(`病例 ${m.id} 缺目标`);
-  if (typeof m.check !== 'function') issues.push(`病例 ${m.id} 缺出院判据`);
   if (!m.hint) issues.push(`病例 ${m.id} 缺提示`);
 }
 

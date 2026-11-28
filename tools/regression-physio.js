@@ -71,6 +71,25 @@ for (const modules of [['hhs', 'liverFailure'], ['liverFailure', 'hhs']]) {
   assert.equal(S.insult.hyperosmol, accumulated);
 }
 
+// 肝病钩子保留华法林造成的凝血缺口。比较相同暴露与肝损下的一次完整推进。
+for (const recovering of [false, true]) {
+  const results = [];
+  for (const modules of [['warfarinBleed', 'liverFailure'], ['liverFailure', 'warfarinBleed']]) {
+    const S = E.create(G.generate(4, 43, modules));
+    S.coag = 0.14;
+    if (recovering) assert.ok(E.give(S, 'lactulose'));
+    E.tick(S, 10);
+    const before = S.coag, injury = S.hepatotox, load = S.warfarinLoad;
+    G.step(S, 10, E);
+    const repaired = Math.max(0, injury - S.hepatotox);
+    assert.equal(repaired > 0, recovering);
+    const expected = before + 0.66 * (load - S.warfarinLoad) + 0.78 * repaired;
+    assert.ok(Math.abs(S.coag - expected) < 1e-10);
+    results.push(S.coag);
+  }
+  assert.ok(Math.abs(results[0] - results[1]) < 1e-10);
+}
+
 const out = [];
 function check(name, ok, detail) { out.push({ name, ok, detail }); }
 

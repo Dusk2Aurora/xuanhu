@@ -739,9 +739,11 @@ const MODULES = [
       /* 肝细胞坏死继续、凝血因子合成下降；乳果糖降氨可减缓损伤 */
       const lact = (S.given || []).some(g => g && g.id === 'lactulose' && (S.t - g.t) < 21600);
       const rate = lact ? -0.0035 : 0.0012;
-      S.hepatotox = Math.max(0.25, Math.min(1, (S.hepatotox == null ? 0.85 : S.hepatotox) + rate * dtMin));
-      /* 凝血因子由肝细胞合成：随肝损程度而定，肝损好转则回升 */
-      S.coag = Math.max(0.15, 1 - 0.75 * S.hepatotox);
+      const injury = S.hepatotox ?? 0.85;
+      S.hepatotox = clamp(injury + rate * dtMin, 0.25, 1);
+      // 引擎按肝损限制凝血能力，这里只回补本步肝功能恢复的部分。
+      const repaired = Math.max(0, injury - S.hepatotox);
+      if (repaired > 0) S.coag += 0.78 * repaired;
       /* 肝衰竭的死亡交给引擎的肝衰竭通路（hepatotox + coag），不额外注入颅压 */
     },
   },

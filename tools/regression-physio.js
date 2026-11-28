@@ -57,6 +57,20 @@ for (const [admissionNa, addedSodium, addedWater, expectedSaltVolume, expectFree
   assert.ok(expectFreeLoss ? freeLoss > 1e-6 : Math.abs(freeLoss) < 1e-9);
 }
 
+// 肝衰与高渗共病时，两个排序都须保留引擎记录的器官损伤。
+for (const modules of [['hhs', 'liverFailure'], ['liverFailure', 'hhs']]) {
+  const S = E.create(G.generate(4, 43, modules));
+  assert.deepEqual(S.cas.cases, modules);
+  S.insult.hyperosmol = 4;
+  S.glu = 44;
+  S.gcs = 8;
+  E.tick(S, 10);
+  const accumulated = S.insult.hyperosmol;
+  assert.ok(accumulated > 4);
+  G.step(S, 10, E);
+  assert.equal(S.insult.hyperosmol, accumulated);
+}
+
 const out = [];
 function check(name, ok, detail) { out.push({ name, ok, detail }); }
 

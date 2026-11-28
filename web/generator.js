@@ -742,7 +742,6 @@ const MODULES = [
       S.hepatotox = Math.max(0.25, Math.min(1, (S.hepatotox == null ? 0.85 : S.hepatotox) + rate * dtMin));
       /* 凝血因子由肝细胞合成：随肝损程度而定，肝损好转则回升 */
       S.coag = Math.max(0.15, 1 - 0.75 * S.hepatotox);
-      S.insult.hyperosmol = 0;   // 非高渗
       /* 肝衰竭的死亡交给引擎的肝衰竭通路（hepatotox + coag），不额外注入颅压 */
     },
   },

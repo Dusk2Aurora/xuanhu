@@ -60,11 +60,11 @@ const TRAITS = [
     id: 'g6pd', n: 'G6PD 缺乏', short: 'G6PD',
     desc: '红细胞缺乏葡萄糖-6-磷酸脱氢酶，氧化性药物可致溶血',
     init: {},
-    onDrug(S, sub, dose) {
-      if (!['阿司匹林', '呋塞米', '左氧氟沙星', '磺胺甲噁唑', '伯氨喹', '维生素 K1', '对乙酰氨基酚'].includes(sub.n)) return null;
-      S.hemolysis = clamp((S.hemolysis || 0) + 0.6, 0, 1);
-      S.log.push([E_fmt(S.t), `G6PD 缺乏：${sub.n} 诱发溶血`, 'bad']);
-      return 'hemolysis';
+    onDrug(S, sub) {
+      const overdose = sub.id === 'acetaminophen' && root.LIFE.acetaminophenExposure(S).highRisk;
+      if (sub.id !== 'levofloxacin' && !overdose) return null;
+      S.log.push([E_fmt(S.t), `G6PD 缺乏：${sub.n}${overdose ? '高剂量暴露' : ''}，需留意溶血征象`, 'warn']);
+      return 'hemolysisRisk';
     },
   },
   {
@@ -167,7 +167,11 @@ function tick(S, dtMin) {
   }
   if (S.hemolysis > 0) {
     /* 溶血丢的是红细胞质量（v0.3：hb 是 rbcMass/vol 的导出量，不再直接写 hb） */
-    S.rbcMass = Math.max(20, (S.rbcMass || 0) - S.hemolysis * 0.06 * S.vol * dtMin);
+    // 游戏中的一次急性发作逐渐消退，积分得到本步损失的红细胞量。
+    const recoveryRate = Math.LN2 / (12 * 60);
+    const resolved = S.hemolysis * -Math.expm1(-recoveryRate * dtMin);
+    S.rbcMass -= Math.min(Math.max(0, S.rbcMass - 20), 0.06 * S.vol * resolved / recoveryRate);
+    S.hemolysis -= resolved;
   }
 }
 

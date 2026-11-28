@@ -98,6 +98,24 @@ const ok = (name, cond, detail) => { if (cond) { pass++; } else { fail++; consol
   ok('同时给药 → 记一条相互作用', n === 1, `记录 ${n} 条`);
 }
 
+// 全目录逐对核对两种开单顺序、连续暴露去重与疗程结束后再次开单。
+for (const { a, b, note } of globalThis.SUBSTANCES.INTERACTIONS) {
+  const find = name => globalThis.SUBSTANCES.ALL.find(item => item.n === name).id;
+  for (const [first, second] of [[find(a), find(b)], [find(b), find(a)]]) {
+    const S = E.create({ id: 'repeat-interaction', init: { ...CASEGEN.BASE } });
+    const giveBoth = () => { E.give(S, first); E.give(S, second); };
+    const warnings = () => S.log.filter(entry => entry[1].includes(note)).length;
+    giveBoth();
+    giveBoth();
+    ok(a + '+' + b + ' 首段合用提示一次', warnings() === 1);
+    for (const id of Object.keys(S.pumps || {})) E.stopPump(S, id);
+    S.t += 7 * 86400;
+    E.tick(S, 1);
+    giveBoth();
+    ok(a + '+' + b + ' 第二段合用重新提示', warnings() === 2);
+  }
+}
+
 // 对照仅相差阿片医嘱，分别检查拮抗期与拮抗消退后的联合药效。
 for (const [opioid, sedative] of [['morphine', 'diazepam'], ['fentanyl', 'midazolam'], ['morphine', 'zolpidem']]) {
   const spec = { id: 'opioid-interaction', init: { ...CASEGEN.BASE } };

@@ -1670,6 +1670,17 @@ function pumpActivity(pump, route, time) {
   return pump.activity * Math.exp(decay) + (pump.rate / route.d) * -Math.expm1(decay);
 }
 
+function hasInteractionExposure(S, name) {
+  if (S.pk?.some(order => order.n === name && order.t <= S.t &&
+      (!order.infusionMinutes || infusionDeliveredMinutes(order) > 0) && S.t < drugCourseEndsAt(order))) return true;
+  return Object.entries(S.pumps || {}).some(([id, pump]) => {
+    const drug = root.SUBSTANCES.byId(id);
+    if (drug?.n !== name) return false;
+    const route = drug.routes.find(item => item.pumpHalfLife);
+    return route && (pump.rate > 0 || pumpActivity(pump, route, S.t) > 0.02);
+  });
+}
+
 // 在开单时提示共同暴露。实际相互作用由 tick 根据浓度计算。
 function logInteractionWarnings(S, name) {
   const catalog = root.SUBSTANCES;
@@ -1679,15 +1690,7 @@ function logInteractionWarnings(S, name) {
     const key = [a, b].sort().join('|');
     if (S._ix?.[key]) continue;
     const other = name === a ? b : a;
-    const inCourse = S.pk?.some(order => order.n === other && order.t <= S.t &&
-      (!order.infusionMinutes || infusionDeliveredMinutes(order) > 0) && S.t < drugCourseEndsAt(order));
-    const pumped = !inCourse && Object.entries(S.pumps || {}).some(([id, pump]) => {
-      const drug = catalog.byId(id);
-      if (drug?.n !== other) return false;
-      const route = drug.routes.find(item => item.pumpHalfLife);
-      return route && (pump.rate > 0 || pumpActivity(pump, route, S.t) > 0.02);
-    });
-    if (!inCourse && !pumped) continue;
+    if (!hasInteractionExposure(S, other)) continue;
     (S._ix ||= {})[key] = 1;
     S.log.push([fmt(S.t), '相互作用：' + a + ' + ' + b + ' —— ' + note, 'warn']);
   }
@@ -2451,6 +2454,10 @@ function advancePhysiology(S, dtSec) {
   const thyroidDepression = clamp(S.myxedemaSeverity || 0, 0, 1);
   const previousTime = S.t;
   S.t += dtSec;
+  // 同一段合用只提示一次；任一药结束后允许下次合用重新提示。
+  for (const pair of Object.keys(S._ix || {})) {
+    if (!pair.split('|').every(name => hasInteractionExposure(S, name))) delete S._ix[pair];
+  }
   ADVANCED.advance(S, dtSec);
   DIAGNOSTICS.advanceTroponin(S, dtMin);
 

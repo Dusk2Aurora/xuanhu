@@ -47,6 +47,44 @@ for (const id of ['amoxicillin', 'ceftriaxone', 'meropenem', 'piperacillin', 'va
   assert.equal((S.anaphyl || 0) > 0, id !== 'vancomycin', id);
 }
 
+/* 对照两种体质各自的反应，在同一患者上交换其顺序。 */
+for (const route of ['口服', '静滴']) {
+  function exposed(traits) {
+    const S = bed('sepsis', traits);
+    assert.ok(E.give(S, 'levofloxacin', 500, route));
+    advance(S, 0.5);
+    return S;
+  }
+  const qt = exposed(['long_qt']).qtRisk;
+  const hemolysis = exposed(['g6pd']).hemolysis;
+  for (const traits of [['long_qt', 'g6pd'], ['g6pd', 'long_qt']]) {
+    const S = exposed(traits);
+    assert.equal(S.qtRisk, qt);
+    assert.equal(S.hemolysis, hemolysis);
+  }
+}
+
+/* 给药引起的循环骤停只记录一次，也不能把心静止变成可除颤节律。 */
+{
+  const S = bed('sepsis', ['long_qt']);
+  const give = () => assert.ok(E.give(S, 'levofloxacin', 500, '口服'));
+  give();
+  assert.equal(S.rhythm, 'sinus');
+  give();
+  assert.equal(S.rhythm, 'vf');
+  assert.equal(S.events.filter(e => e.id === 'vf').length, 1);
+  assert.equal(S.arrests, 1);
+  assert.equal(S.co, 0);
+  S._vfMin = 2;
+  give();
+  assert.equal(S._vfMin, 2);
+  S.rhythm = 'asystole';
+  give();
+  assert.equal(S.rhythm, 'asystole');
+  assert.equal(S.arrests, 1);
+  assert.equal(S.events.filter(e => e.id === 'vf').length, 1);
+}
+
 /* 过敏负荷随肾上腺素剂量有序下降，开单即停的输注没有作用。 */
 {
   function allergy() {

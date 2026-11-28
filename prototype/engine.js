@@ -3377,12 +3377,12 @@ function evaluateRhythm(S, dtMin) {
   }
 }
 
-function triggerVf(S) {
+function triggerVf(S, message = '室颤！立即除颤') {
   if (S.rhythm !== 'sinus') return;
   S.rhythm = 'vf'; S._vfMin = 0; S._vfRisk = 0; S.arrests = (S.arrests || 0) + 1;
   if (!S.cprUnnecessary) stopCompressions(S);
   applyArrestPhysiology(S);
-  note(S, 'vf', '室颤！立即除颤', 'crit');
+  note(S, 'vf', message, 'crit');
 }
 
 function note(S, id, msg, lvl) {
@@ -4101,7 +4101,7 @@ const API = {
               auscultate, orderTest, pollTests, testValue, chestXrayReports, restoreChestXrayReports,
               computeMap, fmt, endCase, setBleedingRate, restoreBleeding, caseDifficulty, allowsRiskyActions, procedureRisk, procedureRetryBlock, resolveProcedure,
               benzodiazepineExposure, restoreBenzodiazepines, temperatureStatus, restoreTemperature, infusionDetails, infusionProgress, drugActivity, infusedDrugActivity: drugActivity,
-              stopInfusion, insulinActivity,
+              stopInfusion, insulinActivity, triggerVf,
                pumpRate, pumpOrder, pumpEffect, pumpDelivery, pausePump, stopPump, finishPumps, drugPrice, restoreDrugCost,
                coagulation, heparinActivity, activeCirculationSupport,
               hill, computePh, computePcwp, effectiveDeadSpace, roomAirSaturation, restoreCardiorespiratory, restoreDischargeObservation };

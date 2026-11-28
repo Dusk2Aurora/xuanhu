@@ -27,8 +27,7 @@ const TRAITS = [
       if (!['胺碘酮', '氟哌啶醇', '氯扎平', '左氧氟沙星', '氟康唑', '伏立康唑', '昂丹司琼'].includes(sub.n)) return null;
       S.qtRisk = (S.qtRisk || 0) + 1;
       S.log.push([E_fmt(S.t), `长 QT 体质：${sub.n} 增加了致心律失常风险`, 'warn']);
-      if (S.qtRisk >= 2) { S.rhythm = 'vf'; S.arrests = (S.arrests || 0) + 1; S._vfMin = 0;
-        S.log.push([E_fmt(S.t), '尖端扭转型室速！立即除颤', 'bad']); }
+      if (S.qtRisk >= 2) root.LIFE.triggerVf(S, '尖端扭转型室速！立即除颤');
       return 'qt';
     },
   },
@@ -141,10 +140,17 @@ function restore(S) {
 
 /* 给药时的体质检查 */
 function onDrug(S, sub, dose) {
-  for (const t of (S.traits || [])) {
-    try { const r = t.onDrug && t.onDrug(S, sub, dose); if (r) return r; } catch (e) {}
+  let firstReaction = null;
+  for (const trait of S.traits || []) {
+    try {
+      const reaction = trait.onDrug?.(S, sub, dose);
+      if (!firstReaction && reaction) firstReaction = reaction;
+    } catch {
+      // Keep processing the other traits if a legacy hook is unusable.
+      continue;
+    }
   }
-  return null;
+  return firstReaction;
 }
 
 /* 每帧：体质带来的持续后果 */

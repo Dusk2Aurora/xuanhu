@@ -13,8 +13,7 @@ const TRAITS = [
     desc: '对青霉素类/头孢类过敏，给药后可发生过敏性休克',
     init: {},
     onDrug(S, sub, dose) {
-      if (sub.cls !== '抗菌药') return null;
-      if (!['头孢曲松', '哌拉西林他唑巴坦', '美罗培南', '万古霉素'].includes(sub.n)) return null;
+      if (!['amoxicillin', 'ceftriaxone', 'piperacillin', 'meropenem'].includes(sub.id)) return null;
       S.anaphyl = clamp((S.anaphyl || 0) + 0.85, 0, 1);
       S.log.push([E_fmt(S.t), `过敏反应：${sub.n} 触发过敏性休克`, 'bad']);
       return 'anaphylaxis';

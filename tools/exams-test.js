@@ -216,6 +216,19 @@ for (const [ca, qt, sign] of [
   assert.match(reportText(E.getReport(saved, bedside.id)), sign);
 }
 
+{
+  const S = healthy();
+  S.ca = 1.18;
+  S.traits = [{ id: 'long_qt' }];
+  E.orderTest(S, 'ecg');
+  S.traits = [];
+  const first = finish(S, 'ecg');
+  assert.match(reportText(first), /QT 间期 延长/);
+  assert.doesNotMatch(reportText(first), /ST 段延长/);
+  assert.doesNotMatch(reportText(finish(S, 'ecg')), /QT 间期 延长/);
+  assert.deepEqual(E.getReport(restore(S), first.id), first);
+}
+
 /* DKA 的模拟血酮与血糖/渗透压分开，采样时留档，复查反映酮体逐步清除。 */
 for (const S of [bed('dka'), E.create('dka')]) {
   S.running = false;

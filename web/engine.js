@@ -3828,6 +3828,7 @@ function testSample(S, id) {
     sample.plt = Number.isFinite(S.plt) ? Math.round(S.plt) : null;
   }
   if (id === 'ecg') {
+    sample.longQt = !!S.traits?.some(t => t.id === 'long_qt');
     Object.assign(sample, { stemi: S.stemi || 0, qrsWide: S.qrsWide || 0, tca: S.tca || 0, digoxin: S.digoxinLoad || 0 });
   }
   const test = TESTS[id];

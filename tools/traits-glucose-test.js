@@ -39,6 +39,14 @@ for (const [trait, drug, effect] of [
   assert.ok(reacted.do2 < control.do2);
 }
 
+/* 同一过敏体质对照口服青霉素、三种静脉 β-内酰胺与糖肽类。 */
+for (const id of ['amoxicillin', 'ceftriaxone', 'meropenem', 'piperacillin', 'vancomycin']) {
+  const S = bed('sepsis', ['pcn_allergy']);
+  assert.ok(E.give(S, id));
+  advance(S, 0.5);
+  assert.equal((S.anaphyl || 0) > 0, id !== 'vancomycin', id);
+}
+
 /* 过敏负荷随肾上腺素剂量有序下降，开单即停的输注没有作用。 */
 {
   function allergy() {

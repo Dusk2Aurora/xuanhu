@@ -292,6 +292,38 @@ async function testEmergencyAssessmentRefresh(page) {
   assert.equal(await recordCount(page), 1);
 }
 
+async function testCirculationReview(page) {
+  await page.evaluate(() => window.__LIFE_GAME.startCase(CASEGEN.generate(6, 301448536), true, 6));
+  await page.locator('#admissionIntro').click();
+  await page.locator('#btnMenu').click();
+  await page.locator('#sheet.on').getByText('出院评估', { exact: true }).click();
+  const review = page.locator('#edToneReview');
+  assert.equal(await review.isVisible(), false);
+  const reading = await page.evaluate(() => {
+    const { S, E } = window.__LIFE_GAME;
+    const report = E.examine(S, 'circulation');
+    S.svrDrive = 6.0;
+    window.advanceSimulation();
+    window.advanceSimulation(420);
+    return CASEGEN.vascularTone({ svrDrive: report.values.svrDrive }).text;
+  });
+  assert.ok((await review.innerText()).includes(reading));
+  assert.match(await review.innerText(), /测量于 00:00:00/);
+  await page.evaluate(() => {
+    window.__LIFE_GAME.S.svrDrive = 1;
+    window.advanceSimulation(420);
+  });
+  assert.equal(await review.isVisible(), false);
+  assert.match(await page.locator('#edDischargeStatus').innerText(), /暂未达到/);
+  await page.evaluate(() => {
+    window.__LIFE_GAME.S.svrDrive = 7;
+    window.advanceSimulation(420);
+  });
+  await review.getByRole('button').click();
+  assert.equal(await page.locator('#dName').innerText(), '循环与末梢灌注');
+  assert.ok((await page.locator('#dKv').innerText()).includes(reading));
+}
+
 async function assertWardElapsed(page, expectedSeconds) {
   const elapsed = await page.evaluate(() => {
     const { beds } = window.__LIFE_GAME;
@@ -390,6 +422,7 @@ async function main() {
     await withPage(browser, testSodiumObservation);
     await withPage(browser, testReviewClearsAfterDischarge);
     await withPage(browser, testEmergencyAssessmentRefresh);
+    await withPage(browser, testCirculationReview);
     await withPage(browser, page => testSuccessfulDischarges(page, 'penalized'));
     await withPage(browser, page => testSuccessfulDischarges(page, 'normal'));
     await withPage(browser, testNoPause);

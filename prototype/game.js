@@ -3356,6 +3356,7 @@ function settleBeds() {
         const st = review.st;
         openDetail('本床探索结束', st.patient.name,
           [['模拟时间', caseTime(st.t)], ['结束情况', escapeHtml(st.death?.reason || '主动结束')],
+           ...(st.death?.mechanism ? [['骤停前机制', escapeHtml(st.death.mechanism)]] : []),
            ...(st.death?.underlyingCause ? [['基础病因', escapeHtml(st.death.underlyingCause)]] : []),
            ['处置参考费用', money(costSummary(st).total)],
            ['操作记录', buildTimeline(st).map(([time, message]) => escapeHtml(time + ' · ' + message)).join('<br>') || '无操作记录']], '');
@@ -3671,6 +3672,7 @@ function archiveCase(st, wardCount) {
   if (st.death) {
     const s = E.snapshot(st);
     record.死因 = st.death.reason;
+    if (st.death.mechanism) record.骤停前机制 = st.death.mechanism;
     if (st.death.underlyingCause) record.基础病因 = st.death.underlyingCause;
     record.终末血钾 = s.k;
     record.终末pH = s.ph;
@@ -3747,8 +3749,12 @@ function openCaseRecord(r, retryCase = archivedCaseRetry(r)) {
     summary.push(['医保支付', money(ins.支付)], ['家庭自付', money(ins.自付)]);
     if (ins.家庭承受力 != null) summary.push(['家庭承受力', money(ins.家庭承受力)]);
   }
-  if (r.死因) summary.push([r.基础病因 ? '直接死因' : '死因', r.死因]);
-  if (r.基础病因) summary.push(['基础病因', r.基础病因]);
+  if (r.死因) {
+    const { mechanism, underlyingCause } = E.deathAttribution(r.骤停前机制, r.基础病因);
+    summary.push([underlyingCause || mechanism ? '直接死因' : '死因', r.死因]);
+    if (mechanism) summary.push(['骤停前机制', mechanism]);
+    if (underlyingCause) summary.push(['基础病因', underlyingCause]);
+  }
   if (r.终末血钾 != null) summary.push(['终末血钾', r.终末血钾 + ' mmol/L'], ['终末 pH', r.终末pH]);
   summary.push(...caseSettingsRows(r.设置));
   for (const note of r.病史复盘 || []) summary.push(['病史复盘', note]);
@@ -4097,7 +4103,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.60.11';
+const APP_VERSION = '1.61.0';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -5181,6 +5187,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.61.0', notes: ['持续重度酸中毒、低血糖与高热会累积器官损伤，纠正病因后可逐步恢复。', '室颤期间心肌损伤取决于实际灌注及持续时间。短时转复后需继续维持有效循环。', '死亡复盘分别记录骤停前机制和基础病因，活动性肺栓塞可追溯。'] },
   { v: '1.60.11', notes: ['各模式床旁指征直接显示可观察的意识和行为变化。低灌注叠加急性心肌缺血时可出现室性早搏、室颤与复律后再发，及时纠因和维持灌注可使心律稳定。'] },
   { v: '1.60.10', notes: ['新增泮托拉唑静滴与口服，抑酸治疗可辅助控制上消化道失血。修正药物联用与过量引发的抽搐。', '首诊床位预警显示可见异常或具体复评项目，N6 及以上报告页取消额外的血钾危急值提示。持续严重低灌注、低氧或氧输送不足可进展为无脉电活动，保留复苏窗口。'] },
   { v: '1.60.9', notes: ['N7 专科与罕见病例可合并一至两种伴病。部分高危表现限制伴病数量，无脉室速保留单病抢救。既有床位与会诊码按原版本重建。'] },

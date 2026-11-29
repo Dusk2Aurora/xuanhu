@@ -152,4 +152,30 @@ assert.equal(procedure.start(repeated).ok, true, '在强心支持下维持血压
 assert.equal(repeated.peIntervention.previousSuccessAt, restored.peIntervention.completedAt);
 assert.equal(repeated.cost, beforeRepeat + procedure.cost);
 assert.equal(procedure.start(repeated).ok, false);
+// 基础病因在骤停发生时记录，之后的治疗、转心静止和读档都不改写这段病史。
+const fatalPe = E.create(G.generate(7, 43, ['pe']));
+advance(fatalPe, 20 * 60);
+assert.equal(fatalPe.rhythm, 'pea');
+assert.equal(fatalPe.arrestUnderlyingCause, '急性肺栓塞');
+const legacyPe = clone(fatalPe);
+legacyPe.arrestUnderlyingCause = legacyPe.arrestMechanism;
+delete legacyPe.arrestMechanism;
+const legacyResume = clone(legacyPe);
+E.restoreCardiorespiratory(legacyResume, legacyPe);
+assert.equal(legacyResume.arrestMechanism, '循环衰竭（持续严重低灌注）');
+assert.equal(legacyResume.arrestUnderlyingCause, null);
+const resumedPe = clone(fatalPe);
+E.restoreCardiorespiratory(resumedPe, fatalPe);
+advance(resumedPe, 6 * 60);
+assert.equal(resumedPe.death?.reason, '心脏骤停，复苏失败');
+assert.equal(resumedPe.death.mechanism, '循环衰竭（持续严重低灌注）');
+assert.equal(resumedPe.death.underlyingCause, '急性肺栓塞');
+
+const clearedPe = E.create({ id: 'after-pe', tags: ['pe'], init: { ...G.BASE, clot: 0.12, pvr: 2.94, vol: 1.9 } });
+for (let minute = 0; minute < 15 && !E.isArrest(clearedPe); minute++) {
+  for (let i = 0; i < 6 && !E.isArrest(clearedPe); i++) E.tick(clearedPe, 10);
+}
+assert.equal(clearedPe.rhythm, 'pea');
+assert.equal(clearedPe.arrestUnderlyingCause, '低血容量性休克');
+
 console.log('介入证据、模拟时钟、收费、读档及复发后再次介入验证通过');

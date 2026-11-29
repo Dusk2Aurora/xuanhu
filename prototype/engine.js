@@ -829,9 +829,8 @@ const ACTIONS = {
         }
         S.lastDefibrillationAt = S.t;
       }
-      if (S.rhythm === 'pulseless_vt' && (S._vfMin || 0) < 1) {
-        restoreSinusRhythm(S, S.preArrestSv || 55);
-        S.log.push(['操作', '电除颤 200 J → 恢复自主循环，请复评中央脉搏及血压。', 'good']);
+      if (S.rhythm === 'pulseless_vt' && (S._vfMin || 0) < 1 && arrestMyocardialInjury(S) < 0.15) {
+        finishDefibrillation(S);
       } else if (shockable) {
         const early = Math.max(0, 1 - ((S._vfMin || 0) / 3.5));
         const timedEpinephrine = (S.pk || []).reduce((activity, order) => order.id === 'epi' && order.infusionMinutes
@@ -840,11 +839,10 @@ const ACTIONS = {
         const amiodarone = Math.max(S.eff.amio || 0, drugActivity(S, 'amiodarone'));
         const drugBonus = (amiodarone > 0.2 ? 0.15 : 0) + (pressorActivity > 0.3 ? 0.1 : 0);
         // 持续的缺血性低灌注会降低复律成功率；有效循环支持可减轻这一影响。
-        const perfusionPenalty = 0.20 * ischemicPerfusionStress(S);
+        const perfusionPenalty = 0.20 * ischemicPerfusionStress(S) + 0.26 * arrestMyocardialInjury(S);
         const prob = clamp(0.20 + 0.35 * early + drugBonus - perfusionPenalty, 0.05, 0.85);
         if (Math.random() < prob) {
-          restoreSinusRhythm(S, S.preArrestSv || 55);
-          S.log.push(['操作', '电除颤 200 J → 恢复窦性心律', 'good']);
+          finishDefibrillation(S);
         } else {
           S.log.push(['操作', '电除颤 200 J → 未成功，继续按压', 'warn']);
         }
@@ -962,6 +960,14 @@ const ACTIONS = {
 function makeInsult() {
   return { hypox: 0, dysoxia: 0, acid: 0, hypercapnia: 0, shock: 0, hyperthermia: 0, hypogly: 0, icp: 0, hyperosmol: 0 };
 }
+function restoreMetabolicInjury(saved = {}) {
+  const injury = {};
+  for (const id of ['acid', 'hypogly', 'hyperthermia']) {
+    const value = saved?.[id];
+    injury[id] = Number.isFinite(value) ? clamp(value, 0, 1) : 0;
+  }
+  return injury;
+}
 function makeEnv() { return { heat: 0, cold: 0, exercise: 0, sleep: 0, cooling: 0, warming: 0 }; }
 function makeMod() { return { hr: 0, svr: 0, sv: 0, rr: 0, spo2: 0, temp: 0, gcs: 0 }; }
 function makeShunt() { return { airway: 0, clot: 0, edema: 0, op: 0, ptx: 0, other: 0 }; }
@@ -998,6 +1004,8 @@ function restorePatient(S, saved = S) {
   const legacyDrugSeizure = hasPrimarySeizure ? 0 : S.seizure || 0;
   const drugSeizure = Number.isFinite(saved.drugSeizure) ? saved.drugSeizure : legacyDrugSeizure;
   S.drugSeizure = clamp(drugSeizure, 0, S.seizure || 0);
+  // 旧档的累计预警暴露没有当前器官损伤信息，从恢复后的生理状态开始推进。
+  S.metabolicInjury = restoreMetabolicInjury(saved.metabolicInjury);
   restoreCoagulation(S, saved);
   restoreKetoneBurden(S);
   restoreDiagnosticReports(S);
@@ -1036,8 +1044,9 @@ function create(caseId, identity = IDENTITY) {
     log: [], tests: {}, labSnap: {}, labPrevious: {}, lungExam: { latest: null, previous: null }, xrayReports: [],
     diagnosticReports: [],
     death: null, discharged: false, dischargeOutcome: null,
-    criticalCondition: null, criticalCourses: {}, arrestStartedAt: null, arrestUnderlyingCause: null,
+    criticalCondition: null, criticalCourses: {}, arrestStartedAt: null, arrestMechanism: null, arrestUnderlyingCause: null,
     arrestLowPerfusionSeconds: 0, arrestStablePerfusionSeconds: 0, arrestPerfusionRelapsedAt: null,
+    arrestMyocardialBurden: 0, arrestMyocardialRecoveryMinutes: 0,
     delivered: false, deliveryStartedAt: null, deliveryAt: null,
     tpeBurdenRelief: 0,
     caProtectUntil: -1, dialysisUntil: -1, o2: 0, fio2: ROOM_AIR_OXYGEN, oxygenFlow: 0, mapBoost: 0,
@@ -1089,6 +1098,7 @@ function create(caseId, identity = IDENTITY) {
   S.mod = Object.assign({}, S.modBase);
   S.shuntSrc = Object.assign(makeShunt(), C.init && C.init.shuntSrc || {});
   S.insult = Object.assign(makeInsult(), C.init && C.init.insult || {});
+  S.metabolicInjury = restoreMetabolicInjury();
   S.env = Object.assign(makeEnv(), C.init && C.init.env || {});
   S.tox = Object.assign({ benzo: 0, op: 0, apap: 0 }, C.init && C.init.tox || {});
 
@@ -1138,6 +1148,8 @@ function create(caseId, identity = IDENTITY) {
     S.arrestStartedAt = isArrest(S) ? S.t : null;
     S.arrestLowPerfusionSeconds = 0; S.arrestStablePerfusionSeconds = 0;
     S.arrestPerfusionRelapsedAt = null;
+    S.arrestMyocardialBurden = 0;
+    S.arrestMyocardialRecoveryMinutes = 0;
     if (S.severeHypotensionSince != null) S.severeHypotensionSince = S.t;
     if (S.severeHypoxemiaSince != null) S.severeHypoxemiaSince = S.t;
   })();
@@ -2527,7 +2539,7 @@ function urineOutput(S, renalPerf, includeDiuresis = true) {
   const extraDiuresis = includeDiuresis ? drugInducedDiuresis(S) + clamp((S.glu - 12) * 0.28, 0, 4.5) : 0;
   const renalCapacity = S.tags.includes('aki') ? clamp(S.renalFactor, 0.05, 1) : 1;
   const outflowLimit = S.tags.includes('bph') && !S.urineDrained ? 0.08 : 10;
-  const produced = (0.95 * renalPerf * volFactor + extraDiuresis) * renalCapacity;
+  const produced = (0.95 * renalPerf * volFactor + extraDiuresis) * renalCapacity * (1 - 0.50 * heatInjuryEffect(S));
   return clamp(produced, 0, outflowLimit);
 }
 
@@ -2647,6 +2659,38 @@ function lactateReadings(S) {
   };
 }
 
+function metabolicAcidemia(S) {
+  return Math.max(0, 7.10 - S.ph) * clamp((18 - S.hco3) / 6, 0, 1);
+}
+
+function injuryEffect(load) {
+  return clamp((load - 0.25) / 0.75, 0, 1);
+}
+
+function heatInjuryEffect(S) {
+  return injuryEffect(S.metabolicInjury.hyperthermia) * (0.40 + 0.60 * clamp((S.temp - 39.5) / 1.5, 0, 1));
+}
+
+function metabolicInjuryEffects(S) {
+  const { acid, hypogly } = S.metabolicInjury;
+  return {
+    acid: injuryEffect(acid) * (0.30 + 0.70 * clamp(metabolicAcidemia(S) / 0.18, 0, 1)),
+    hypogly: injuryEffect(hypogly) * (0.20 + 0.80 * clamp((2.7 - S.glu) / 1.35, 0, 1)),
+    heat: heatInjuryEffect(S),
+  };
+}
+
+function advanceMetabolicInjury(S, dtMin) {
+  const injury = S.metabolicInjury;
+  // 储备先吸收短时异常。纠因后可恢复的损伤逐步消退，各通路独立推进。
+  const advanceLoad = (load, rate, recoveryMinutes) => rate > 0
+    ? Math.min(1, load + rate * dtMin)
+    : load * Math.exp(-dtMin / recoveryMinutes);
+  injury.acid = advanceLoad(injury.acid, 0.28 * metabolicAcidemia(S), 45);
+  injury.hypogly = advanceLoad(injury.hypogly, 0.020 * Math.max(0, 2.7 - S.glu), 30);
+  injury.hyperthermia = advanceLoad(injury.hyperthermia, 0.048 * Math.max(0, S.temp - 40.2), 65);
+}
+
 function tick(S, dtSec) {
   if (!S.running || !Number.isFinite(dtSec) || dtSec <= 0) return S;
   const endsAt = S.vascularAccess?.attempt?.endsAt;
@@ -2677,6 +2721,11 @@ function advanceTpeSupport(previous, halfLife, fullCourse, delivered, seconds) {
 
 function advancePhysiology(S, dtSec) {
   if (!S.running) return S;
+  const compressionSeconds = S.cprUntil - S.t;
+  if (compressionSeconds > 0 && compressionSeconds < dtSec - 1e-7) {
+    advancePhysiology(S, compressionSeconds);
+    return advancePhysiology(S, dtSec - compressionSeconds);
+  }
   const temperatureDevice = ADVANCED.temperatureDevice(S);
   if (temperatureDevice === 'aorticBypass' && S.aorticSurgeryCompletedAt != null &&
       S.advancedCare.aorticBypass.phase !== 'rewarming') ADVANCED.action(S, 'aorticBypass', false, fmt);
@@ -2688,6 +2737,7 @@ function advancePhysiology(S, dtSec) {
   if (isArrest(S)) applyArrestPhysiology(S);
   const pleuralLoad = clamp(S.tensionPTX || 0, 0, 1);
   const thyroidDepression = clamp(S.myxedemaSeverity || 0, 0, 1);
+  const metabolic = metabolicInjuryEffects(S);
   const previousTime = S.t;
   S.t += dtSec;
   const tpeSeconds = ADVANCED.advanceTpe(S, dtSec);
@@ -3006,7 +3056,7 @@ function advancePhysiology(S, dtSec) {
     S.renalFactor += (0.68 - S.renalFactor) * -Math.expm1(-dtMin / 75);
   }
   const gfrNow = clamp(110 * renalPerf * hypovol * clamp(S.renalFactor, 0.05, 1.5)
-                       * (1 - 0.55 * (S.hepatotox || 0)), 2, 135);
+                       * (1 - 0.55 * (S.hepatotox || 0)) * (1 - 0.50 * metabolic.heat), 2, 135);
   S.gfr = gfrNow;
   /* 肌酐：生成恒定 − 清除 ∝ GFR，一阶滞后（替代原来"模块直接写 cr"） */
   S.cr = clamp(S.cr + (S.crProd - 0.0128 * (gfrNow / 110) * S.cr) * dtMin, 25, 1400);
@@ -3146,8 +3196,9 @@ function advancePhysiology(S, dtSec) {
   const hypoxDrive = clamp((94 - S.spo2) * 0.55, 0, 12) * (1 - 0.80 * depress) * thyroidDrive;
   // 严重颅内压迫可抑制脑干呼吸驱动，机械通气仍可维持氧合。
   const brainstemDrive = 1 - 0.90 * clamp((S.icp - 0.95) / 0.70, 0, 1);
+  const neuroglycopenicDrive = 1 - 0.96 * metabolic.hypogly;
   const rrT = clamp((12 - 8 * depress - 7 * thyroidDepression + (S.mod.rr || 0) + chemo + hypoxDrive + 30 * workLoad
-                     + toxRr + envRr + (S.tags.includes('dka') ? 6 : 0)) * fatigueF * brainstemDrive, 3, 55);
+                     + toxRr + envRr + (S.tags.includes('dka') ? 6 : 0)) * fatigueF * brainstemDrive * neuroglycopenicDrive, 3, 55);
   if (S.vent) {
     /* 机械通气消除呼吸肌疲劳。 */
     S.fatigue = 0;
@@ -3172,13 +3223,8 @@ function advancePhysiology(S, dtSec) {
   /* 张力性气胸压迫腔静脉：每 1.0 的张力减少约 2.2 L 有效循环血量 */
   /* 心包填塞：心室舒张受限，同样表现为前负荷塌陷，但机制不同（心包内压） */
   /* 急性心梗：坏死心肌不收缩 → 有效收缩力下降 */
-  const preload = clamp((S.vol - 1.7 - 1.1 * (S.tensionPTX || 0) - 1.7 * (S.tamponade || 0)) / 2.7, 0.10, 1.30);
-  S.cEff = clamp((S.contractility == null ? 0.92 : S.contractility)
-      * (1 - Math.max(0, S.k - 4.6) * 0.045)            // 高钾抑制心肌
-      * (1 - 0.35 * Math.max(0, (70 - S.hb) / 70))       // 贫血 → 心肌缺氧
-      * (1 - 0.30 * (S.hepatotox || 0))
-       * (1 - 0.62 * (S.stemi || 0))                 // 心梗：坏死心肌不收缩
-       * (1 - 0.18 * clamp(((S.inappropriateShockUntil || 0) - S.t) / 120, 0, 1)), 0.10, 1.15);
+  const preload = cardiacPreload(S);
+  S.cEff = effectiveContractility(S, metabolic);
   const cardiacRate = CARDIAC_EMERGENCIES?.rate(S);
   if (!inArrest && cardiacRate != null) S.hr = cardiacRate;
   const nativeSv = nativeStrokeVolume(S, preload);
@@ -3212,10 +3258,11 @@ function advancePhysiology(S, dtSec) {
      物质库给的去甲肾上腺素根本走不到，而且旧实现还有一个 ±10/±15 的上限，
      32 μg/min 与 8 μg/min 撞到同一个天花板，剂量-效应完全平掉。 */
   const vasoNet = (S.mod.svr || 0);
-  const pressorGain = clamp(1 + vasoNet / 16, 0.30, 3.6);
+  const pressorGain = clamp(1 + (vasoNet - 0.55 * metabolic.acid * Math.max(0, vasoNet)) / 16, 0.30, 3.6);
   const toneTarget = clamp(17.5 * baro * (0.45 + 0.55 * reserve) * pressorGain + 1.5 * stimulus
       - (S.infection || 0) * 11.0
       - (S.hepatotox || 0) * 6.0 * (1 - tpeBurdenRelief)  // 肝衰竭所致的血管扩张
+      - 6.0 * metabolic.heat
       + (S.svrDrive || 0)               // 病理模块的血管收缩驱动（替代旧的 svrFloor 直接钳制）
       + 6.0 * (S.cholinergic || 0)      // 胆碱能 → 血管扩张
       + clamp(((S.icp || 0) - 0.60) * 45, 0, 18)   // Cushing：颅压高 → 外周阻力升（封顶，避免 SVR 冲到 50+）
@@ -3407,6 +3454,7 @@ function advancePhysiology(S, dtSec) {
   const crrtBuffer = bufferDeficit * -Math.expm1(-0.018 * crrtMinutes);
   S.hco3 = clamp(nativeBicarbonate + dialysisBuffer + crrtBuffer, 1, 40);
   S.ph = computePh(S);
+  if (!inArrest) advanceMetabolicInjury(S, dtMin);
 
   /* ---------- 16. 意识 ---------- */
   if (!inArrest) S.gcs = clamp(Math.round(15 + (S.mod.gcs || 0) + toxGcs + wdGcs
@@ -3416,6 +3464,7 @@ function advancePhysiology(S, dtSec) {
       - clamp((7.00 - S.ph) * 90, 0, 10)
       - clamp((60 - S.map) / 3, 0, 8)
       - clamp((3.4 - S.glu) * 3.5, 0, 9)
+      - 3 * metabolic.acid - 7 * metabolic.hypogly - 4 * metabolic.heat
       - clamp(((S.glu || 0) - 25) * 0.45, 0, 6)
       - clamp(((S.coHb || 0) - 0.15) * 9, 0, 5)
       - clamp(((S.icp || 0) - 0.30) * 12, 0, 12)        // 颅压升高对意识的影响
@@ -3429,6 +3478,7 @@ function advancePhysiology(S, dtSec) {
   PE_INTERVENTION.advance(S, resolveProcedure);
 
   /* ---------- 17. 心律 ---------- */
+  advanceArrestMyocardialBurden(S, dtMin);
   if (S.rhythm === rhythmAtStepStart) evaluateRhythm(S, dtMin);
   if (nonShockableArrest) evaluateNonShockableArrest(S, dtMin, nativeSv, arrestEpinephrine);
   CARDIAC_EMERGENCIES?.advance(S, dtSec, { bp, drugActivity, infusionProgress, restoreSinusRhythm, triggerPulselessVt, refreshCardiacCirculation, fmt });
@@ -3438,6 +3488,10 @@ function advancePhysiology(S, dtSec) {
 
   /* ---------- 18. 累积损伤（剂量×时间积分，替代"某指标超阈值 N 分钟"计时器） ---------- */
   advanceCriticalCondition(S, dtSec);
+  if (S.cprUntil != null && S.cprUntil <= S.t + 1e-7) {
+    stopCompressions(S);
+    updateCirculation(S);
+  }
 
   finishDelivery(S);
   trackCirculationObservation(S);
@@ -3476,18 +3530,33 @@ function advanceCompressions(S, seconds) {
     if (S.cprUnnecessary && (hasPulse(S) || adequateCircuit)) {
       S.cprTrauma = clamp((S.cprTrauma || 0) + activeSeconds * 0.0025, 0, 1);
     }
-    if (S.cprUntil <= S.t + seconds + 1e-7) stopCompressions(S);
+    if (activeSeconds === 0) stopCompressions(S);
   } else {
     // Legacy saves encoded two minutes of fading support rather than an exact round end.
     S.mapBoost = Math.max(0, (S.mapBoost || 0) - 12.5 * seconds / 60);
   }
 }
 
-function nativeStrokeVolume(S, preload) {
+function cardiacPreload(S) {
+  return clamp((S.vol - 1.7 - 1.1 * (S.tensionPTX || 0) - 1.7 * (S.tamponade || 0)) / 2.7, 0.10, 1.30);
+}
+
+function effectiveContractility(S, metabolic = metabolicInjuryEffects(S)) {
+  const baseline = clamp((S.contractility ?? 0.92)
+      * (1 - Math.max(0, S.k - 4.6) * 0.045)            // 高钾抑制心肌
+      * (1 - 0.35 * Math.max(0, (70 - S.hb) / 70))       // 贫血 → 心肌缺氧
+      * (1 - 0.30 * (S.hepatotox || 0))
+      * (1 - 0.74 * metabolic.acid) * (1 - 0.63 * metabolic.heat)
+      * (1 - 0.62 * (S.stemi || 0))                     // 心梗：坏死心肌不收缩
+      * (1 - 0.18 * clamp(((S.inappropriateShockUntil || 0) - S.t) / 120, 0, 1)), 0.10, 1.15);
+  return baseline * arrestContractionFactor(S);
+}
+
+function nativeStrokeVolume(S, preload, rate = S.hr) {
   const failing = clamp((0.85 - (S.contractility ?? 0.92)) / 0.45, 0, 1);
   const afterload = clamp(1 - 0.025 * failing * Math.max(0, S.svr - 15), 0.30, 1.08);
   const pulmonaryResistance = clamp(1 - 0.075 * Math.max(0, (S.pvr || 1.8) - 2.0), 0.20, 1);
-  const filling = clamp(1 - 0.10 * Math.max(0, S.hr - 105) / 45, 0.80, 1);
+  const filling = clamp(1 - 0.10 * Math.max(0, rate - 105) / 45, 0.80, 1);
   const rhythmFilling = CARDIAC_EMERGENCIES?.ventricularFilling(S) ?? 1;
   const rightVentricularFilling = S.rvInfarct ? CORONARY_EMERGENCIES?.rvFillingFactor(S,
     Math.max(drugActivity(S, 'nitroglycerin'), pumpEffect(S, 'nitroglycerin'))) ?? 1 : 1;
@@ -3563,6 +3632,19 @@ const TERMINAL_CONDITIONS = {
   icp: '中枢衰竭（深昏迷伴自主呼吸受抑）',
 };
 
+// 1.60 旧档曾将终末机制写在基础病因栏，缺少发作时证据的记录只保留机制。
+function deathAttribution(mechanism, underlyingCause) {
+  if (Object.values(TERMINAL_CONDITIONS).includes(underlyingCause)) {
+    return { mechanism: mechanism ?? underlyingCause, underlyingCause: null };
+  }
+  return { mechanism: mechanism ?? null, underlyingCause: underlyingCause ?? null };
+}
+
+function obstructivePulmonaryEmbolism(S) {
+  // 取栓后仍会保留病种标签，归因还需有残余血栓和右心后负荷。
+  return S.tags?.includes('pe') && S.clot > 0.25 && S.pvr > 4;
+}
+
 function deathUnderlyingCause(S, mechanism) {
   if (mechanism === 'icp') {
     if (S.hematoma >= 0.35) return '颅内血肿';
@@ -3580,17 +3662,37 @@ function deathUnderlyingCause(S, mechanism) {
   if (mechanism === 'hypox' || mechanism === 'dysoxia') {
     if (S.coHb >= 0.20 && mechanism === 'dysoxia') return '一氧化碳中毒';
     if (S.opioidTox && S.opioidDepress >= 0.7 && !S.vent && S.spontaneousRr <= 8) return '阿片类药物中毒';
-    if (mechanism === 'hypox' || S.map >= 45) return null;
+    if (mechanism === 'hypox' || S.map >= 45) {
+      if (obstructivePulmonaryEmbolism(S)) return '急性肺栓塞';
+      if (injuryEffect(S.metabolicInjury.hypogly) > 0.65 && !S.vent && S.icp < 1.2 && S.gcs === 3 && S.paco2 >= 70) {
+        return '持续严重低血糖';
+      }
+      return null;
+    }
   }
   if (S.tamponade > 0.35) return '心脏压塞';
   if ((S.infection || 0) > 0.5 && S.map < 45) return '感染性休克';
   if (S.vol < 3.2) return S.bleedRate > 0 && !S.bleedStopped ? '失血性休克' : '低血容量性休克';
   if (S.hepatotox >= 0.95 && S.coag < 0.35 && S.map < 45) return '暴发性肝衰竭';
+  if (obstructivePulmonaryEmbolism(S) && (mechanism === 'shock' || S.map < 45)) return '急性肺栓塞';
+  if (S.map < 45) {
+    const injury = metabolicInjuryEffects(S);
+    if (injury.acid > 0.55 && injury.acid >= injury.heat) {
+      return S.tags.includes('dka') ? '糖尿病酮症酸中毒' : '重度代谢性酸中毒';
+    }
+    if (injury.heat > 0.55) return S.tags.includes('heatstroke') ? '热射病' : '持续超高热';
+  }
   return null;
 }
 
+function arrestPerfusionDeficit(S) {
+  const pressureDeficit = 1 - S.map / 45;
+  const oxygenDeficit = 1 - S.do2 / (0.80 * Math.max(120, S.do2Crit));
+  return clamp(Math.max(pressureDeficit, oxygenDeficit), 0, 1);
+}
+
 function arrestPerfusionInadequate(S) {
-  return S.map < 45 || S.do2 < 0.80 * Math.max(120, S.do2Crit);
+  return arrestPerfusionDeficit(S) > 0;
 }
 
 function pauseCriticalCourse(course, time, dtSec) {
@@ -3669,7 +3771,7 @@ function advanceCriticalCondition(S, dtSec) {
       S.arrestLowPerfusionSeconds = Math.min(ARREST_RESPONSE_SECONDS, S.arrestLowPerfusionSeconds + arrestSeconds);
       const arrestFatal = ins.dysoxia > 12 || (['pea', 'asystole'].includes(S.rhythm) && S.asystoleInsult > 4);
       if (arrestFatal && S.arrestLowPerfusionSeconds + 1e-7 >= ARREST_RESPONSE_SECONDS) {
-        endCase(S, 'death', '心脏骤停，复苏失败', { underlyingCause: S.arrestUnderlyingCause });
+        endCase(S, 'death', '心脏骤停，复苏失败', { mechanism: S.arrestMechanism, underlyingCause: S.arrestUnderlyingCause });
       }
     } else {
       S.arrestStablePerfusionSeconds = Math.min(ARREST_STABLE_SECONDS, S.arrestStablePerfusionSeconds + arrestSeconds);
@@ -3727,7 +3829,7 @@ function advanceCriticalCondition(S, dtSec) {
 }
 
 function triggerTerminalPea(S, mechanism) {
-  const cause = deathUnderlyingCause(S, mechanism) || TERMINAL_CONDITIONS[mechanism];
+  const cause = deathUnderlyingCause(S, mechanism);
   S.rhythm = 'pea';
   S.arrests = (S.arrests || 0) + 1;
   S.asystoleInsult = 0;
@@ -3735,6 +3837,7 @@ function triggerTerminalPea(S, mechanism) {
   if (!S.cprUnnecessary) stopCompressions(S);
   applyArrestPhysiology(S);
   S.arrestUnderlyingCause = cause;
+  S.arrestMechanism = TERMINAL_CONDITIONS[mechanism];
   note(S, 'pea', '监护出现缓慢有组织电活动，患者无反应且无正常呼吸，请立即检查中央脉搏。', 'crit', true);
 }
 
@@ -3743,12 +3846,12 @@ function applyArrestPhysiology(S) {
   if (S.arrestStartedAt == null) {
     S.arrestStartedAt = S.t;
     S.arrestUnderlyingCause = deathUnderlyingCause(S, 'arrest');
+    S.arrestMechanism = null;
     S.arrestLowPerfusionSeconds = 0;
     S.arrestStablePerfusionSeconds = 0;
     S.arrestPerfusionRelapsedAt = null;
   }
   S.criticalCondition = null;
-  if (S.sv > 0) S.preArrestSv = S.sv;
   if (S.rhythm === 'asystole' && S.asystoleAt == null) S.asystoleAt = S.t;
   if (S.rhythm === 'pea') S.hr = Math.round(40 - 15 * clamp((S.arrestLowPerfusionSeconds || 0) / 60, 0, 1));
   else S.hr = S.rhythm === 'pulseless_vt' ? (CARDIAC_EMERGENCIES?.rate(S) ?? 190) : 0;
@@ -3770,6 +3873,7 @@ function restoreSinusRhythm(S, sv) {
   if (arrest) {
     S.roscAt = S.t;
     S.arrestStartedAt = null;
+    S.arrestMechanism = null;
     S.arrestUnderlyingCause = null;
     S.arrestLowPerfusionSeconds = 0;
     S.arrestStablePerfusionSeconds = 0;
@@ -3788,9 +3892,29 @@ function refreshCardiacCirculation(S) {
   const rate = CARDIAC_EMERGENCIES?.rate(S);
   if (rate == null || isArrest(S)) return;
   S.hr = rate;
-  const preload = clamp((S.vol - 1.7 - 1.1 * (S.tensionPTX || 0) - 1.7 * (S.tamponade || 0)) / 2.7, 0.10, 1.30);
-  S.sv = nativeStrokeVolume(S, preload);
+  S.sv = nativeStrokeVolume(S, cardiacPreload(S));
   updateCirculation(S);
+}
+
+const ARREST_RECOVERY_STROKE_VOLUME = 20;
+
+function finishDefibrillation(S) {
+  const previousRhythm = S.rhythm;
+  S.cEff = effectiveContractility(S);
+  const strokeVolume = nativeStrokeVolume(S, cardiacPreload(S), 96);
+  if (arrestMyocardialInjury(S) > 0 && strokeVolume < ARREST_RECOVERY_STROKE_VOLUME) {
+    S.rhythm = 'pea';
+    S.asystoleInsult = 0;
+    S.roscMin = 0;
+    applyArrestPhysiology(S);
+    S.arrestMechanism ??= '心肌收缩严重受损';
+    note(S, 'pea', '电除颤 200 J → 出现有组织电活动，仍无中央脉搏，请继续按压并处理可逆病因。', 'crit');
+    return;
+  }
+  restoreSinusRhythm(S, strokeVolume);
+  const result = previousRhythm === 'pulseless_vt'
+    ? '恢复自主循环，请复评中央脉搏及血压。' : '恢复窦性心律';
+  S.log.push(['操作', `电除颤 200 J → ${result}`, 'good']);
 }
 
 function triggerPulselessVt(S) {
@@ -3798,8 +3922,6 @@ function triggerPulselessVt(S) {
   S._vfMin = 0;
   S.arrests = (S.arrests || 0) + 1;
   applyArrestPhysiology(S);
-  // 室速期间每搏输出已很低，复律后恢复到较高的每搏量。
-  S.preArrestSv = Math.max(55, S.preArrestSv || 0);
   note(S, 'pulseless_vt', '宽 QRS 心动过速持续，患者失去意识且无正常呼吸；立即复评中央脉搏。', 'crit');
 }
 
@@ -3811,7 +3933,7 @@ function evaluateNonShockableArrest(S, dtMin, nativeSv, epinephrine) {
   const prior = S.asystoleInsult ?? Math.max(0, (S.t - (S.asystoleAt ?? S.arrestStartedAt)) / 60 - dtMin);
   S.asystoleInsult = prior + dtMin * (adequateEcpr ? 0 : supported ? 0.25 : 1);
   const potassiumStable = S.k >= 2.6 && (S.k <= 7.4 || S.t < S.caProtectUntil);
-  const reversibleFactorsControlled = potassiumStable && nativeSv >= 20 && S.sao2 >= 0.85
+  const reversibleFactorsControlled = potassiumStable && nativeSv >= ARREST_RECOVERY_STROKE_VOLUME && S.sao2 >= 0.85
       && S.ph >= 6.9 && S.temp >= 32 && (S.tensionPTX || 0) <= 0.20
       && (S.tamponade || 0) <= 0.25 && (S.tca || 0) <= 0.45;
   const adequate = supported && epinephrine >= 0.25 && reversibleFactorsControlled;
@@ -3871,6 +3993,11 @@ function legacyArrestPerfusion(S, history) {
 }
 
 function restoreCardiorespiratory(S, saved) {
+  // 旧档没有跨复律的心肌损伤数据，沿用原有骤停计时并从读档起累计。
+  S.arrestMyocardialBurden = Number.isFinite(saved.arrestMyocardialBurden)
+    ? clamp(saved.arrestMyocardialBurden, 0, MAX_ARREST_MYOCARDIAL_BURDEN) : 0;
+  S.arrestMyocardialRecoveryMinutes = Number.isFinite(saved.arrestMyocardialRecoveryMinutes)
+    ? clamp(saved.arrestMyocardialRecoveryMinutes, 0, ARREST_MYOCARDIAL_STABILIZATION_MINUTES) : 0;
   restoreVentilator(S, saved);
   restoreOxygenFlow(S, saved);
   if (saved.deadSpaceModelVersion == null) {
@@ -3903,7 +4030,9 @@ function restoreCardiorespiratory(S, saved) {
       const legacyElapsed = Math.max(0, saved._vfMin || 0) * 60;
       S.arrestStartedAt = arrestEvent?.t ?? (admittedInArrest ? 0 : Math.max(priorRosc ?? 0, rhythmStartedAt - legacyElapsed));
     }
-    S.arrestUnderlyingCause = saved.arrestUnderlyingCause ?? null;
+    const attribution = deathAttribution(saved.arrestMechanism, saved.arrestUnderlyingCause);
+    S.arrestMechanism = attribution.mechanism;
+    S.arrestUnderlyingCause = attribution.underlyingCause;
     applyArrestPhysiology(S);
     const hasLowSeconds = Number.isFinite(saved.arrestLowPerfusionSeconds);
     const hasStableSeconds = Number.isFinite(saved.arrestStablePerfusionSeconds);
@@ -3914,6 +4043,7 @@ function restoreCardiorespiratory(S, saved) {
     S.arrestPerfusionRelapsedAt = Number.isFinite(relapsedAt) && relapsedAt >= S.arrestStartedAt && relapsedAt <= S.t ? relapsedAt : null;
   } else {
     S.arrestStartedAt = null;
+    S.arrestMechanism = null;
     S.arrestUnderlyingCause = null;
     S.arrestLowPerfusionSeconds = 0;
     S.arrestStablePerfusionSeconds = 0;
@@ -3953,6 +4083,40 @@ function bp(S) {
 
 const VF_RISK_THRESHOLD = 1.15;
 const VF_RISK_RECOVERY_RATE = Math.LN2 / 15;
+const MAX_ARREST_MYOCARDIAL_BURDEN = 6;
+const ARREST_MYOCARDIAL_RECOVERY_RATE = Math.LN2 / 4;
+const ARREST_MYOCARDIAL_STABILIZATION_MINUTES = 2;
+const ARREST_MYOCARDIAL_UNSTABLE_RATE = Math.LN2 * 30;
+
+function arrestMyocardialInjury(S) {
+  return clamp(((S.arrestMyocardialBurden || 0) - 0.35) / 4, 0, 1);
+}
+
+function arrestContractionFactor(S) {
+  return 1 - 0.82 * arrestMyocardialInjury(S);
+}
+
+function advanceArrestMyocardialBurden(S, dtMin) {
+  const previous = S.arrestMyocardialBurden || 0;
+  if (isArrest(S)) dtMin = Math.min(dtMin, (S.t - S.arrestStartedAt) / 60);
+  else if (previous === 0) return;
+  if (dtMin <= 0) return;
+  const deficit = arrestPerfusionDeficit(S);
+  // 以完全无灌注的分钟数为单位。短暂复律保留原有负荷，充分灌注后逐步恢复。
+  const stable = S.arrestMyocardialRecoveryMinutes || 0;
+  if (deficit > 0) {
+    S.arrestMyocardialRecoveryMinutes = stable * Math.exp(-ARREST_MYOCARDIAL_UNSTABLE_RATE * deficit * dtMin);
+    S.arrestMyocardialBurden = Math.min(MAX_ARREST_MYOCARDIAL_BURDEN, previous + deficit * dtMin);
+    return;
+  }
+  const ramp = Math.min(dtMin, ARREST_MYOCARDIAL_STABILIZATION_MINUTES - stable);
+  const recovered = stable + ramp;
+  // 恢复速率随充分灌注逐步提高，中间的短暂轻度波动只降低部分恢复速率。
+  const recoveryMinutes = (stable + recovered) / (2 * ARREST_MYOCARDIAL_STABILIZATION_MINUTES) * ramp + dtMin - ramp;
+  const burden = previous * Math.exp(-ARREST_MYOCARDIAL_RECOVERY_RATE * recoveryMinutes);
+  S.arrestMyocardialBurden = burden < 1e-7 ? 0 : burden;
+  S.arrestMyocardialRecoveryMinutes = S.arrestMyocardialBurden > 0 ? recovered : 0;
+}
 
 // 已进入危重窗的低灌注与急性心肌缺血叠加时，复律只消除本次室颤。
 function ischemicPerfusionStress(S) {
@@ -3977,6 +4141,7 @@ function evaluateRhythm(S, dtMin) {
     if (S.tca > 0.45) riskPerMinute += (S.tca - 0.45) * 4;
     if (S.k < 2.6) riskPerMinute += (2.6 - S.k) * 0.275;
     if (S.do2 > 0 && S.do2 < 240) riskPerMinute += (240 - S.do2) / 240 * 0.275;
+    riskPerMinute *= 1 + 0.75 * arrestMyocardialInjury(S);
     // 危险因素缓解后风险减退，持续的危险因素仍可再次诱发室颤。
     const recovery = -Math.expm1(-VF_RISK_RECOVERY_RATE * dtMin);
     S._vfRisk = (S._vfRisk || 0) * (1 - recovery) + riskPerMinute * recovery / VF_RISK_RECOVERY_RATE;
@@ -3984,8 +4149,10 @@ function evaluateRhythm(S, dtMin) {
     if (S._vfRisk > VF_RISK_THRESHOLD) triggerVf(S);
   } else if (S.rhythm === 'vf' || S.rhythm === 'pulseless_vt') {
     const previousRhythm = S.rhythm;
-    const perfusion = clamp(S.map / 60, 0, 1) * clamp(S.do2 / S.do2Crit, 0, 1);
-    S._vfMin = (S._vfMin || 0) + dtMin * (1 - 0.90 * perfusion);
+    const deficit = arrestPerfusionDeficit(S);
+    const elapsed = S._vfMin || 0;
+    S._vfMin = deficit > 0 ? elapsed + dtMin * deficit
+      : elapsed * Math.exp(-ARREST_MYOCARDIAL_RECOVERY_RATE * dtMin);
     if (S._vfMin > 3.5) {
       S.rhythm = 'asystole'; S.asystoleAt = S.t;
       S.asystoleInsult = 0; S.roscMin = 0;
@@ -4026,6 +4193,7 @@ function endCase(S, type, reason, outcome = null) {
   S.criticalCondition = null;
   if (type === 'death') {
     S.death = { t: S.t, reason };
+    if (outcome?.mechanism) S.death.mechanism = outcome.mechanism;
     if (outcome?.underlyingCause) S.death.underlyingCause = outcome.underlyingCause;
     S.log.push([fmt(S.t), '患者死亡：' + reason, 'bad']);
     return;
@@ -4762,7 +4930,7 @@ const API = {
               convulsionSigns, bedsideMentalSigns, conditionReviewBaseline, conditionReviewChange,
               EXAMS, EXAM_GROUPS, TEST_GROUPS, examine, reports, getReport, knownResults, craniotomyAssessment,
               auscultate, orderTest, pollTests, testValue, chestXrayReports, restoreChestXrayReports,
-              computeMap, fmt, endCase, setBleedingRate, restoreBleeding, caseDifficulty, allowsRiskyActions, procedureRisk, procedureRetryBlock, resolveProcedure,
+              computeMap, fmt, endCase, deathAttribution, setBleedingRate, restoreBleeding, caseDifficulty, allowsRiskyActions, procedureRisk, procedureRetryBlock, resolveProcedure,
               benzodiazepineExposure, restoreBenzodiazepines, temperatureStatus, surfaceTemperatureBlocker, restoreTemperature, infusionDetails, infusionProgress, formattedBloodOrVolume, drugActivity, infusedDrugActivity: drugActivity,
               stopInfusion, insulinActivity, triggerVf,
                pumpRate, pumpOrder, pumpEffect, pumpDelivery, pausePump, stopPump, finishPumps, finishCaseCare, drugPrice, restoreDrugCost,

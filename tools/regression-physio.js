@@ -1782,7 +1782,8 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
     assert.equal(bed.death, null);
     advance(bed, 250);
     assert.equal(bed.death?.reason, '心脏骤停，复苏失败');
-    assert.equal(bed.death?.underlyingCause, cause);
+    assert.equal(bed.death?.mechanism, cause);
+    assert.equal(bed.death?.underlyingCause, undefined);
   }
 
   const resuscitated = makeBed(poorVentilation);

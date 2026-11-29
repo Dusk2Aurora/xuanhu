@@ -1,9 +1,25 @@
 const assert = require('node:assert/strict');
+const substances = require('../prototype/substances');
 const G = require('../prototype/generator');
 const E = require('../prototype/engine');
 const procedure = require('../prototype/pe-intervention');
 
 const bed = E.create(G.generate(3, 101, ['pe', 'tbi']));
+const lysisDose = substances.byId('alteplase').dose;
+function clone(patient) {
+  const copy = Object.assign(E.create(patient.cas), JSON.parse(JSON.stringify({ ...patient, cas: undefined })));
+  E.restorePatient(copy);
+  return copy;
+}
+function startLysis(patient, dose = lysisDose) {
+  assert.equal(E.give(patient, 'alteplase', dose), dose);
+  return patient.pk.at(-1);
+}
+function reportCtpa(patient) {
+  patient.t = E.orderTest(patient, 'ctpa');
+  E.pollTests(patient);
+  return E.reports(patient, 'ctpa').at(-1);
+}
 function advance(patient, seconds) {
   for (let elapsed = 0; elapsed < seconds; elapsed += 10) {
     const step = Math.min(10, seconds - elapsed);
@@ -16,13 +32,12 @@ E.orderTest(bed, 'ctpa');
 assert.equal(procedure.start(bed).ok, false, '检查待回报');
 bed.t = bed.tests.ctpa.readyAt;
 E.pollTests(bed);
-const stable = { ...bed, map: 85, hematoma: 0, bleedingSites: {}, pumps: {},
-  given: [{ id: 'alteplase', d: 1, t: bed.t }], log: [] };
+const stable = Object.assign(clone(bed), { map: 85, hematoma: 0, bleedingSites: {}, pumps: {} });
+const stableLysis = startLysis(stable);
 assert.equal(procedure.start(stable).ok, false, '稳定患者刚开始溶栓，应先观察反应');
 // 正常的压力读数也可能来自循环支持。只有气体交换支持的 VV-ECMO 单独作对照。
 for (const [support, eligible] of [['dobutamine', true], ['vaEcmo', true], ['vvEcmo', false]]) {
-  const patient = Object.assign(E.create(bed.cas), JSON.parse(JSON.stringify({ ...stable, cas: undefined })));
-  E.restorePatient(patient);
+  const patient = clone(stable);
   if (support === 'dobutamine') assert.ok(E.give(patient, support, 5, '泵入'));
   else assert.ok(E.advancedDeviceAction(patient, support, true).ok);
   patient.map = 85;
@@ -32,7 +47,9 @@ for (const [support, eligible] of [['dobutamine', true], ['vaEcmo', true], ['vvE
   assert.equal(procedure.start(patient).ok, false);
   assert.equal(patient.cost - before, eligible ? procedure.cost : 0);
 }
-stable.t += 15 * 60;
+stable.t += (stableLysis.infusionMinutes + 15) * 60;
+assert.equal(procedure.start(stable).ok, false, '旧造影未反映溶栓后血栓负荷');
+reportCtpa(stable);
 assert.equal(procedure.start(stable).ok, true, '复评仍有显著残余血栓');
 bed.map = 60;
 assert.ok(E.reports(bed, 'ctpa').at(-1).rows.some(row => row.flag === '异常'));
@@ -41,8 +58,30 @@ assert.equal(procedure.start(bed).ok, true);
 assert.equal(procedure.start(bed).ok, false);
 assert.equal(bed.cost, before + procedure.cost);
 assert.ok(E.dischargeCheck(bed).majorReasons.includes('肺动脉导管取栓进行中'));
-const restored = Object.assign(E.create(bed.cas), JSON.parse(JSON.stringify({ ...bed, cas: undefined })));
-E.restorePatient(restored);
+const died = clone(bed);
+died.t += 60;
+const clotAtDeath = died.clot;
+E.endCase(died, 'death', '测试介入中死亡');
+assert.equal(died.peIntervention.completedAt, died.death.t);
+assert.equal(procedure.status(died), '介入中止');
+assert.equal(procedure.active(died), false);
+assert.equal(procedure.canRequest(died), false);
+assert.equal(procedure.start(died).ok, false);
+assert.equal(died.cost, bed.cost);
+assert.equal(procedure.billedCost(died), procedure.cost);
+died.t = died.peIntervention.dueAt;
+procedure.advance(died);
+assert.equal(died.clot, clotAtDeath);
+assert.equal(died.log.filter(row => row[1]?.includes('导管取栓中止')).length, 1);
+
+const oldDeath = clone(bed);
+oldDeath.running = false;
+oldDeath.death = { t: oldDeath.t + 60 };
+E.restorePatient(oldDeath);
+assert.equal(oldDeath.peIntervention.completedAt, oldDeath.death.t);
+assert.equal(procedure.status(oldDeath), '介入中止');
+
+const restored = clone(bed);
 advance(restored, procedure.duration - 1);
 assert.equal(procedure.active(restored), true);
 const beforeCompletion = restored.clot;
@@ -81,10 +120,33 @@ assert.ok(newReport.values.pulmonaryClotBurden >= 0.50);
 restored.map = 85;
 assert.match(procedure.start(restored).reason, /循环不稳/, '开颅术后出血风险仍需结合循环指征');
 
+const recurrence = Object.assign(clone(restored), { map: 60, cranied: false, hematoma: 0, bleedingSites: {} });
+for (const [dose, stopEarly, expected] of [[1, false, false], [lysisDose * 2, true, false], [lysisDose, false, true]]) {
+  const patient = clone(recurrence);
+  const order = startLysis(patient, dose);
+  if (stopEarly) {
+    patient.t = order.t + order.infusionMinutes * 30;
+    assert.equal(E.stopInfusion(patient, order), true);
+    assert.equal(E.infusionProgress(patient, order).deliveredDose, lysisDose);
+  }
+  patient.t = order.t + order.infusionMinutes * 60;
+  reportCtpa(patient);
+  assert.match(procedure.start(patient).reason, /完成溶栓后复查/, '应按采样时间判断复评时机');
+  patient.t = Math.max(patient.t, order.t + (order.infusionMinutes + 15) * 60);
+  reportCtpa(patient);
+  assert.equal(procedure.start(patient).ok, expected, '只有输完整个有效剂量疗程并复查后可再次取栓');
+}
+for (const [dose, expected] of [[1, false], [lysisDose, true]]) {
+  const patient = clone(recurrence);
+  patient.given.push({ id: 'alteplase', d: dose, t: patient.t, route: '静滴' });
+  patient.t += 15 * 60;
+  reportCtpa(patient);
+  assert.equal(procedure.start(patient).ok, expected, '兼容旧档足量静滴记录');
+}
+
 E.give(restored, 'dobutamine', 5, '泵入');
 assert.equal(E.pumpRate(restored, 'dobutamine'), 5);
-const repeated = Object.assign(E.create(restored.cas), JSON.parse(JSON.stringify({ ...restored, cas: undefined })));
-E.restorePatient(repeated);
+const repeated = clone(restored);
 const beforeRepeat = repeated.cost;
 assert.equal(procedure.start(repeated).ok, true, '在强心支持下维持血压仍需评估循环');
 assert.equal(repeated.peIntervention.previousSuccessAt, restored.peIntervention.completedAt);

@@ -129,6 +129,17 @@ function testCardiacEmergencies() {
   assert.equal(delayedVt.rhythm, 'pulseless_vt');
   assert.equal(delayedVt.arrests, 1);
 
+  const interruptedVt = admit('monomorphicVt', 4);
+  assert.ok(E.give(interruptedVt, 'amiodarone', 150, '静滴'));
+  const interruptedInfusion = interruptedVt.pk.at(-1);
+  assert.equal(E.stopInfusion(interruptedVt, interruptedInfusion), true);
+  step(interruptedVt, interruptedInfusion.infusionMinutes * 60);
+  assert.ok(E.give(interruptedVt, 'amiodarone', 150, '静推'));
+  step(interruptedVt, 360);
+  assert.ok(E.drugActivity(interruptedVt, 'amiodarone') >= 0.82);
+  assert.ok(E.bp(interruptedVt).map >= 65);
+  assert.equal(interruptedVt.rhythm, 'monomorphic_vt', '已停止且未输注的静滴不能借静推药效复律');
+
   const pvt = admit('monomorphicVt', 3);
   apply(pvt, 'pace');
   assert.ok(!pvt.paced, '无脉室速不可置入临时起搏器');

@@ -883,8 +883,6 @@ const MODULES = [
       else S[field] = Math.min(2.4, (S[field] || 0.45) + 0.0090 * dtMin);
       /* 气道接近完全阻塞 → 低氧累积（这是吸入性损伤真正的死因） */
       if ((S[field] || 0) > 1.4) S.insult.hypox += 0.12 * dtMin;
-      /* 肌红蛋白/溶血 → 血钾升高 */
-      S.kProd = 0.020;
     },
   },
 
@@ -1037,7 +1035,12 @@ const MODULES = [
     ],
     get goal() { return ['尿量恢复', potassiumGoal(), '肌酐下降']; },
     measures: { cr: 180 },
-    check:S=> (S.vol || 5) > 5.7 ? ['容量负荷过重'] : [],
+    check(S, issue = dischargeReason) {
+      const reasons = [];
+      if (!S.urineDrained) reasons.push(issue('急性尿潴留未解除，需导尿减压'));
+      if (S.vol > 5.7) reasons.push('容量负荷过重');
+      return reasons;
+    },
     hint:'急性尿潴留先导尿——膀胱减压后肾后性肾损伤才有机会恢复；高钾要同时处理。',
     advance(S, dtMin){
       if (!S.urineDrained) {
@@ -1664,6 +1667,7 @@ function generateCase(difficulty, seed, only, genVersion) {
   /* 并发病程共享同一体征，分别推进后合并共同的病理负荷。 */
   const variableLactate = primary.filter(m => m.lactateDrive);
   const backgroundLactate = Math.max(BASE.lactProd, ...primary.filter(m => !m.lactateDrive).map(m => m.drivers?.lactProd ?? BASE.lactProd));
+  const burnPotassiumFloor = cases.includes('burn') ? Math.max(...primary.map(m => m.drivers?.kProd ?? 0)) : null;
   const advance = function (S, dtMin, E) {
     const liverInjuryBefore = S.hepatotox;
     const coagBefore = S.coag;
@@ -1673,6 +1677,8 @@ function generateCase(difficulty, seed, only, genVersion) {
       if (!m.advance) continue;
       m.advance(S, dtMin, E);
     }
+    // 旧存档的钾生成速率可能被烧伤模块压低，恢复同一病例中各病种的最高基础速率。
+    if (burnPotassiumFloor != null) S.kProd = Math.max(S.kProd, burnPotassiumFloor);
     if (phasedHeatstroke) {
       S.heatstrokeOtherLiverInjury = S.hepatotox;
       S.hepatotox = Math.max(S.hepatotox, S.heatstrokeLiverInjury);

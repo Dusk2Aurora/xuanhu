@@ -965,6 +965,7 @@ function restorePatient(S, saved = S) {
   delete S.score;
   restoreVascularAccess(S, saved.vascularAccess);
   ADVANCED.restore(S);
+  if (S.death || S.discharged || S.dischargeOutcome) PE_INTERVENTION.finish(S);
   S.tpeBurdenRelief = Number.isFinite(saved.tpeBurdenRelief) ? clamp(saved.tpeBurdenRelief, 0, 1) : 0;
   if (S.traits && root.TRAITS) root.TRAITS.restore(S);
   // Keep the original clock/dose of pre-update orders; retire the former generic infection effect.
@@ -1641,10 +1642,11 @@ function infusionResponse(order, now) {
   return infusionActivity(age, duration, ke, infusionDeliveredMinutes(order)) / peak;
 }
 
-function drugActivity(S, id, maxAge = Infinity) {
+function drugActivity(S, id, maxAge = Infinity, orderFilter = null) {
   let activity = 0;
   for (const p of S.pk || []) {
     if (p.id !== id || S.t - p.t >= maxAge * 60) continue;
+    if (orderFilter && !orderFilter(p)) continue;
     const elapsed = (S.t - p.t) / 60;
     if (elapsed < 0 || (!p.infusionMinutes && elapsed > p.dur * 1.8)) continue;
     const response = p.infusionMinutes ? infusionResponse(p, S.t) :
@@ -3268,7 +3270,7 @@ function advancePhysiology(S, dtSec) {
   /* ---------- 17. 心律 ---------- */
   if (S.rhythm === rhythmAtStepStart) evaluateRhythm(S, dtMin);
   if (inAsystole) evaluateAsystole(S, dtMin, nativeSv, arrestEpinephrine);
-  CARDIAC_EMERGENCIES?.advance(S, dtSec, { bp, drugActivity, restoreSinusRhythm, triggerPulselessVt, refreshCardiacCirculation, fmt });
+  CARDIAC_EMERGENCIES?.advance(S, dtSec, { bp, drugActivity, infusionProgress, restoreSinusRhythm, triggerPulselessVt, refreshCardiacCirculation, fmt });
   ADVANCED.monitor(S);
   if (temperatureDevice === 'aorticBypass') ADVANCED.trackAorticStability(S, aorticPerfusionStable(S));
   if (tpeSeconds > 0 && ADVANCED.tpeRemainingSeconds(S) === 0) ADVANCED.finishTpe(S, fmt, '疗程完成');
@@ -3813,15 +3815,21 @@ function note(S, id, msg, lvl, newOccurrence = false) {
   S.log.push([fmt(S.t), msg, lvl === 'crit' || lvl === 'bad' ? 'bad' : 'warn', S.t, null, monitorEvent]);
 }
 
-function endCase(S, type, reason, outcome = null) {
-  if (S.death || S.discharged || S.dischargeOutcome) return;
-  if (type === 'discharge' && outcome?.status !== 'failed' && ADVANCED.dischargeBlockers(S).length) return;
+function finishCaseCare(S) {
   finishPumps(S);
   for (const order of S.pk || []) if (order.infusionMinutes) stopInfusion(S, order);
   ADVANCED.finish(S, fmt);
+  PE_INTERVENTION.finish(S);
+  closeVascularAccess(S);
+}
+
+function endCase(S, type, reason, outcome = null) {
+  if (S.death || S.discharged || S.dischargeOutcome) return;
+  if (type === 'discharge' && outcome?.status !== 'failed' &&
+      (S.dialysisUntil > S.t || ADVANCED.dischargeBlockers(S).length)) return;
+  finishCaseCare(S);
   S.running = false;
   S.criticalCondition = null;
-  closeVascularAccess(S);
   if (type === 'death') {
     S.death = { t: S.t, reason };
     if (outcome?.underlyingCause) S.death.underlyingCause = outcome.underlyingCause;
@@ -3878,11 +3886,6 @@ function assessCirculationObservation(S, pressure) {
 function assessAkiDischarge(S, add, observationDeadlines) {
   if (ADVANCED.active(S, 'crrt')) return;
   const minutes = AKI_OBSERVATION / 60;
-  if (S.dialysisUntil > S.t) {
-    add('血液透析仍在进行，需在结束后复评肾功能', true);
-    observationDeadlines.push(S.dialysisUntil);
-    return;
-  }
 
   const { measured, spontaneous, weight } = akiUrineRates(S);
   const observation = S.akiObservation;
@@ -4034,7 +4037,12 @@ function dischargeCheck(S) {
     }
     if (S.paco2 > 50) add(`二氧化碳分压 ${Math.round(S.paco2)} mmHg`, S.paco2 >= 65);
   }
-  if (needsRenalObservation(S)) assessAkiDischarge(S, add, observationDeadlines);
+  if (S.dialysisUntil > S.t) {
+    add('血液透析仍在进行，需在结束后复评肾功能', true);
+    observationDeadlines.push(S.dialysisUntil);
+  } else if (needsRenalObservation(S)) {
+    assessAkiDischarge(S, add, observationDeadlines);
+  }
   if (S.cas?.extra) bad.push(...S.cas.extra(S, issue));
   const observationEndsAt = observationDeadlines.length ? Math.min(...observationDeadlines) : null;
   return { ok: bad.length === 0, reasons: [...new Set(bad)], majorReasons: [...new Set(major)],
@@ -4538,7 +4546,7 @@ const API = {
               computeMap, fmt, endCase, setBleedingRate, restoreBleeding, caseDifficulty, allowsRiskyActions, procedureRisk, procedureRetryBlock, resolveProcedure,
               benzodiazepineExposure, restoreBenzodiazepines, temperatureStatus, surfaceTemperatureBlocker, restoreTemperature, infusionDetails, infusionProgress, formattedBloodOrVolume, drugActivity, infusedDrugActivity: drugActivity,
               stopInfusion, insulinActivity, triggerVf,
-               pumpRate, pumpOrder, pumpEffect, pumpDelivery, pausePump, stopPump, finishPumps, drugPrice, restoreDrugCost,
+               pumpRate, pumpOrder, pumpEffect, pumpDelivery, pausePump, stopPump, finishPumps, finishCaseCare, drugPrice, restoreDrugCost,
                coagulation, heparinActivity, activeCirculationSupport,
               hill, computePh, computePcwp, effectiveDeadSpace, roomAirSaturation, restoreCardiorespiratory, restoreDischargeObservation };
 if (typeof module !== 'undefined' && module.exports) module.exports = { ...API, lactateReadings };

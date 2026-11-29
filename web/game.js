@@ -97,6 +97,8 @@ const saveEpoch = readSaveEpoch();
 let wardRevision = null;
 let pendingResetRecovery = null;
 let reloadingForStorage = false;
+let wardEntered = false;
+let wardVisible = !document.hidden;
 
 /* ---------------- 人体 ---------------- */
 function drawBody() {
@@ -1778,8 +1780,12 @@ function openThrombectomy(patient) {
     saveGame();
     openThrombectomy(patient);
   } });
-  if (patient.peIntervention) rows.push({ sec: procedure.status(patient) + ' · ' + (procedure.active(patient) ?
-    '预计完成于 ' + caseTime(patient.peIntervention.dueAt) : '完成于 ' + caseTime(patient.peIntervention.completedAt)) });
+  if (patient.peIntervention) {
+    const order = patient.peIntervention;
+    const time = procedure.active(patient) ? '预计完成于 ' + caseTime(order.dueAt) :
+      (order.outcome === 'interrupted' ? '中止于 ' : '结束于 ') + caseTime(order.completedAt);
+    rows.push({ sec: procedure.status(patient) + ' · ' + time });
+  }
   rows.push({ n: '返回手术与介入', tag: '', amt: '返回', run: () => openActionSheet(patient, 'procedures') });
   openSheet(procedure.name, patient.patient.name, rows, patient);
   $('#sheetTitle').dataset.view = 'thrombectomy';
@@ -2026,6 +2032,7 @@ function dischargeMenuRows(patient, assessment) {
       openSheet('结束本床探索', patient.patient.name, [
         { n: '结束并查看本次记录', tag: '释放探索床位', amt: '确认', run: () => {
           if (!hasCurrentWard()) return;
+          E.finishCaseCare(patient);
           patient.running = false;
           showWardNotices(settleBeds());
         } },
@@ -2395,8 +2402,9 @@ function serState(st) {
   return { s: copy, caseId: st.caseId, seed: st.seed, diff: st.diff, genVersion: st.cas.genVersion };
 }
 
-function writeWard(nextBeds, index, revision) {
+function writeWard(nextBeds, index) {
   try {
+    const revision = newStorageRevision();
     const snapshot = JSON.stringify({
       v: 3, resetEpoch: saveEpoch, wardRevision: revision, level, caseDiff, activeIdx: index,
       realismRules: { ...realismRules }, beds: nextBeds.map(b => serState(b.S)),
@@ -2410,7 +2418,13 @@ function writeWard(nextBeds, index, revision) {
 }
 
 function saveGame({ empty = false } = {}) {
-  if (beds.length || empty) writeWard(beds, activeIdx, wardRevision);
+  if (beds.length || empty) writeWard(beds, activeIdx);
+}
+
+function checkpointWard() {
+  if (!wardVisible) return;
+  wardVisible = false;
+  if (wardEntered) saveGame();
 }
 
 function loadGame() {
@@ -2666,7 +2680,7 @@ function loop(ts) {
   if (!lastTs) lastTs = ts;
   const dt = Math.min(0.5, (ts - lastTs) / 1000);
   lastTs = ts;
-  if (paused || !beds.length) { ecg.pause(); silenceMonitor(); requestAnimationFrame(loop); return; }
+  if (paused || !beds.length || !wardEntered || document.hidden) { ecg.pause(); silenceMonitor(); requestAnimationFrame(loop); return; }
   if (beds.length) {
     const billedBeds = beds.filter(b => b.S.running && insuranceApplies(b.S)).map(({ S: patient }) => ({
       patient, from: patient.t, hourlyRate: isSevere(patient) ? 80 : 25,
@@ -2791,7 +2805,15 @@ function silenceMonitor() {
   window.SOUND?.stopMonitorAlarm();
   for (const bed of beds) bed.nextVfAlarmAt = 0;
 }
-document.addEventListener('visibilitychange', () => { if (document.hidden) { ecg.pause(); silenceMonitor(); } });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    checkpointWard();
+    ecg.pause();
+    silenceMonitor();
+  } else {
+    wardVisible = true;
+  }
+});
 window.addEventListener('pagehide', silenceMonitor);
 
 function pumpSound(ts, warnings, rPeak, inLobby) {
@@ -3236,7 +3258,7 @@ function clearActiveBed() {
 
 function switchBed(patient) {
   const index = beds.findIndex(b => b.S === patient && b.S.running);
-  if (index < 0) return false;
+  if (index < 0 || !hasCurrentWard()) return false;
   if (patient === S) {
     closeSheet();
     return true;
@@ -3295,7 +3317,7 @@ function settleBeds() {
     if ($('#sheet').classList.contains('on') && $('#sheetTitle').dataset.view === 'beds') openBeds();
     if ($('#lobby').style.display === 'flex') showLobby();
   }
-  writeWard(beds, activeIdx, newStorageRevision());
+  writeWard(beds, activeIdx);
   return notices;
 }
 
@@ -4024,7 +4046,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.60.4';
+const APP_VERSION = '1.60.5';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -4853,7 +4875,7 @@ function installCase(st, replace, intakeDifficulty) {
   focusBed(index);
   hideLobby();
   syncLevel();
-  writeWard(beds, activeIdx, newStorageRevision());
+  writeWard(beds, activeIdx);
   return true;
 }
 
@@ -4876,7 +4898,7 @@ function confirmRemovePatient() {
     { n: '确认移除当前患者', tag: '此操作无法撤销', amt: '', run: () => {
       const remaining = beds.filter(b => b.S !== patient);
       const next = Math.max(0, Math.min(activeIdx, remaining.length - 1));
-      if (!writeWard(remaining, next, newStorageRevision())) {
+      if (!writeWard(remaining, next)) {
         if (!reloadingForStorage) toast('保存床位变更失败，请检查本地存储权限', true);
         return;
       }
@@ -4953,7 +4975,7 @@ function openRealismSettings() {
         patient.log.push([E.fmt(patient.t), (realismRules[key] ? '开启' : '关闭') + '规则 · ' + rule.name, 'info', patient.t, null, true]);
       }
       try { localStorage.setItem('life.realismRules', JSON.stringify(realismRules)); } catch (e) {}
-      writeWard(beds, activeIdx, newStorageRevision());
+      writeWard(beds, activeIdx);
       if (S) renderHUD();
       openRealismSettings();
       $('#sheetList [data-rule="' + key + '"]').focus({ preventScroll: true });
@@ -5106,6 +5128,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.60.5', notes: ['修复多个标签页打开病房时旧进度覆盖新存档的问题。', '出院评估纳入进行中的透析和未解除的尿潴留。烧伤合并其他高产钾疾病时保留相应病程。', '室速转复、肺栓塞取栓和抗惊厥带教提示核对实际给药。病例或探索结束时同步收尾输液与介入记录。'] },
   { v: '1.60.4', notes: ['N1–N5 的出院评估可回看已测得的异常血管张力及测量时间。N6、N7 的出院评估只显示整体是否达标，查体结果可从本床报告复阅。'] },
   { v: '1.60.3', notes: ['修正骤停前的休克倒计时在持续恢复灌注后仍影响下一次休克的问题。', '骤停患者灌注稳定后再次恶化时，即使心律相同，也会提示床位并恢复 1×。', '修正旧存档的抢救计时与骤停病因归档。'] },
   { v: '1.60.2', notes: ['修正危重患者部分改善、稳定后复发和 VA-ECMO 撤除时的抢救计时。', '复苏后达标结算显示「复苏成功，转入监护」，沿用原有评分与成就。'] },
@@ -5418,7 +5441,10 @@ function showLobby() {
 
 function hideLobby({ keepMode = false } = {}) {
   $('#lobby').style.display = 'none';
-  if (!keepMode) window.SOUND?.setLobbyMode?.(false);
+  if (!keepMode) {
+    wardEntered = true;
+    window.SOUND?.setLobbyMode?.(false);
+  }
 }
 
 function bindDialogFocus() {
@@ -5490,8 +5516,7 @@ if (beds.length > 1) flashBedBar(3000);
 showLobby();
 bindDialogFocus();
 showWardNotices(settleBeds());
-saveGame();
-window.addEventListener('pagehide', saveGame);
+window.addEventListener('pagehide', checkpointWard);
 /* 设置了在线版地址：启动时提示（不强制跳转，避免断网就进不去） */
 try {
   const rb = localStorage.getItem('life.remoteBase');

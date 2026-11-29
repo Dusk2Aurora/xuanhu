@@ -8,8 +8,13 @@
 
 const EMERGENCY_CASES = root.EMERGENCY_CASES || (typeof module !== 'undefined' && module.exports ? require('./emergency-cases.js') : null);
 
-/* 体内是否还有某物质的药效（与 generator.js 的 active() 保持一致） */
-const active = (S, id) => !!(S && S.pk && S.pk.some(p => p.id === id));
+// 正在执行的医嘱可避免重复建议；停掉的零剂量输注仍需提示。
+const active = (S, id) => !!S.pk?.some(order => {
+  if (order.id !== id) return false;
+  if (!order.infusionMinutes) return true;
+  const progress = root.LIFE?.infusionProgress(S, order);
+  return progress?.running || progress?.deliveredDose > 0;
+});
 const includesDeliveredDose = (S, orders, id) => !!orders?.some(order => order.id === id &&
   (!order.infusionMinutes || root.LIFE?.infusionProgress(S, order)?.deliveredDose > 0));
 const insulinActivity = S => root.LIFE?.insulinActivity?.(S) ?? S.eff.insulin;

@@ -81,7 +81,9 @@ function ventricularFilling(S) {
   }
 }
 
-function advance(S, dtSec, { bp, drugActivity, restoreSinusRhythm, triggerPulselessVt, refreshCardiacCirculation, fmt }) {
+function advance(S, dtSec, {
+  bp, drugActivity, infusionProgress, restoreSinusRhythm, triggerPulselessVt, refreshCardiacCirculation, fmt,
+}) {
   if (!S.tags.some(tag => CARDIAC_TAGS.has(tag))) return;
   if (S.afRelapseAt != null && S.t >= S.afRelapseAt) {
     S.afRelapseAt = null;
@@ -93,9 +95,10 @@ function advance(S, dtSec, { bp, drugActivity, restoreSinusRhythm, triggerPulsel
   }
   const pressure = bp(S);
   if (S.rhythm === 'monomorphic_vt') {
-    if (pressure.map >= 65 && drugActivity(S, 'amiodarone') >= 0.82 &&
-        S.pk.some(order => order.id === 'amiodarone' && order.infusionMinutes &&
-          S.t >= order.t + 0.9 * order.infusionMinutes * 60)) {
+    if (pressure.map >= 65 && drugActivity(S, 'amiodarone', Infinity, order => {
+      const progress = infusionProgress(S, order);
+      return progress && progress.elapsedMinutes >= 0.9 * order.infusionMinutes;
+    }) >= 0.82) {
       restoreSinusRhythm(S, 58);
       S.log.push([fmt(S.t), '抗心律失常输注后室速终止，复查心电及循环。', 'good', S.t]);
     } else {

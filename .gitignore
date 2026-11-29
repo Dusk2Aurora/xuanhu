@@ -4,9 +4,10 @@ app/android/.gradle/
 app/android/build/
 app/node_modules/
 app/www/
-dist/
-node_modules/
-__pycache__/
+dist/*.apk
+dist/*.zip
+dist/部署包/
+dist/web/
 shots/
 软著/
 反馈/
@@ -19,6 +20,25 @@ tools/.netlify-token
 # 系统
 .DS_Store
 Thumbs.db
+tools/xuanhu.config.json
+build/
 
-# 本地维护交接（仓库根目录）
-/本地维护入口.md
+# 打包工具的本地配置（含本机路径，不进仓库）
+tools/xuanhu.config.json
+build/
+tools/.github-token
+
+# 安卓工程：构建产物与签名密钥不入库
+app/www/
+app/node_modules/
+app/android/build/
+app/android/.gradle/
+app/android/app/build/
+app/android/app/src/main/assets/public/
+app/android/local.properties
+app/android/keystore.properties
+*.keystore
+*.jks
+
+# 本地构建工具配置
+tools/keystore.properties

@@ -3689,7 +3689,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.59.0';
+const APP_VERSION = '1.59.1';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -4309,18 +4309,13 @@ const CASE_DIFFICULTIES = [
   ['危重', '双病理叠加 + 基础病'],
   ['极危', '三病理叠加 + 特殊体质'],
   ['噩梦', '三病理 + 双体质，交接线索有限'],
-  ['急诊首诊', '自主取证与风险处置'],
+  ['急诊首诊', '专科危重病例，自主取证'],
 ];
 function caseDiffRows() {
-  const rows = CASE_DIFFICULTIES.map(([name, desc], i) => ({
+  return CASE_DIFFICULTIES.map(([name, desc], i) => ({
     n: (i + 1) + ' ' + name + ' · ' + desc, tag: (i + 1) === caseDiff ? '当前' : '', amt: '',
     run: () => setCaseDiff(i + 1),
   }));
-  return [...rows, { sec: [
-    '适合有临床基础的玩家。入院仅提供来诊线索和首测体征，需自行问诊、查体和选择检查。',
-    '可接诊复杂心律失常、特殊类型心梗、主动脉夹层、凝血急症、药物中毒和内分泌危象等专科病例。',
-    '患者可能漏述或隐瞒病史，误操作可能伤害患者，手术也可能失败。',
-  ].join('<br>') }];
 }
 function difficultyRows() {
   return [
@@ -4750,6 +4745,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.59.1', notes: ['精简六级难度说明，首页入口统一为「难度设置」。'] },
   { v: '1.59.0', notes: [
     '第 6 级「急诊首诊」新增 6 种心内科病例，包括快速房颤、房室结折返性心动过速、三度房室传导阻滞、单形性室速、非 ST 段抬高型心梗及下壁心梗伴右室受累。',
     '新增中央脉搏检查、改良 Valsalva 和同步电复律。可查右胸导联、肌钙蛋白趋势和冠脉造影。',
@@ -4978,7 +4974,6 @@ function bindLobby() {
   const release = RELEASES[0];
   lobby.querySelector('.lobby-release summary').textContent = '更新记录 · v' + release.v;
   lobby.querySelector('.lobby-release ul').innerHTML = release.notes.map(n => `<li>${escapeHtml(n)}</li>`).join('');
-  lobby.querySelector('[data-act="diff"]').textContent = '难度设置（含急诊首诊）';
   lobby.querySelector('[data-act="download"]').hidden = !IS_WEB && !releaseBase;
     const actions = {
     handbook: openHandbook, records: openRecords, stats: openStats, chart: openChart, consult: openConsult,
@@ -5028,8 +5023,7 @@ function showLobby() {
     </button>`).join('') + `
     <button type="button" class="bed empty" data-new="${full ? 0 : 1}" ${full ? 'disabled' : ''}>
       <span class="no">${full ? '满' : '+'}</span>
-      <span class="nm">${full ? '床位已满' : '接诊新患者'}<span class="meta">${beds.length} / ${MAX_BEDS} 张床在用${!full && caseDiff === 6 ? ' · 急诊首诊' : ''}</span>
-        ${!full && caseDiff === 6 ? '<span class="meta">自主取证与处置，开放专科危重病例</span>' : ''}</span>
+      <span class="nm">${full ? '床位已满' : '接诊新患者'}<span class="meta">${beds.length} / ${MAX_BEDS} 张床在用${!full && caseDiff === 6 ? ' · 急诊首诊' : ''}</span></span>
     </button>
     <button type="button" class="bed empty" data-explore ${full ? 'disabled' : ''}>
       <span class="no">＋</span><span class="nm">无病探索<span class="meta">从健康状态开始 · 自由处置 · 无预算上限</span></span>

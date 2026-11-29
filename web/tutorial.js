@@ -160,7 +160,7 @@ const PAGES = [
       <div class="tut-row"><b>1–2</b><span>单一病理，病史完整。适合熟悉操作。</span></div>
       <div class="tut-row"><b>3</b><span>两种病理叠加，开始互相影响。</span></div>
       <div class="tut-row"><b>4–5</b><span>三种病理 + 基础病 + 特殊体质，初始病史逐级减少。</span></div>
-      <div class="tut-row"><b>6 急诊首诊</b><span>自主取证，误操作可能伤害患者，手术也可能失败。适合有临床基础的玩家。</span></div>
+      <div class="tut-row"><b>6 急诊首诊</b><span>专科危重病例，自主取证。</span></div>
       <div class="tut-row"><b>专科病例</b><span>包括复杂心律失常、复杂冠脉、主动脉夹层分型、凝血急症、药物中毒和内分泌危象。</span></div>
       <div class="tut-h" style="margin-top:14px">三个现实规则（可独立开关）</div>
       <div class="tut-row"><b>医保与自付</b><span>家庭自付用到预算的一半免扣，用满扣 15 分，达到两倍扣 30 分封顶。</span></div>

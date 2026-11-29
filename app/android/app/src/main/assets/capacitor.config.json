@@ -1,0 +1,16 @@
+{
+	"appId": "com.lifegame.clinical",
+	"appName": "悬壶",
+	"webDir": "www",
+	"server": {
+		"androidScheme": "http",
+		"cleartext": true,
+		"allowNavigation": [
+			"*"
+		]
+	},
+	"android": {
+		"allowMixedContent": true,
+		"backgroundColor": "#05070b"
+	}
+}

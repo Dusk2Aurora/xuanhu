@@ -2,6 +2,11 @@
 import re
 from pathlib import Path
 
+REPO_SLUG = "shuangyewu-9264/xuanhu"
+OFFICIAL_SITE = f"https://shuangyewu-9264.github.io/xuanhu"
+RELEASE_PAGE = f"https://github.com/{REPO_SLUG}/releases/latest"
+RELEASE_APK = RELEASE_PAGE + "/download/xuanhu.apk"
+
 ROOT = Path(__file__).resolve().parent.parent
 PROTO = ROOT / "prototype"
 DIST = ROOT / "dist"

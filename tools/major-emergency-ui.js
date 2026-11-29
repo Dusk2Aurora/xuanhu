@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { launchBrowser, gameUrl } = require('./browser');
+const { launchBrowser, gameUrl, openOperationGroup } = require('./browser');
 
 async function main() {
   const browser = await launchBrowser();
@@ -25,7 +25,7 @@ async function main() {
     const choose = text => rows.getByText(text, { exact: true }).click();
     const close = () => page.locator('#sheetClose').click();
     const advanced = async name => {
-      await page.locator('#btnOps').click();
+      await openOperationGroup(page, 'procedures');
       await choose('高级设备与介入');
       await choose(name);
     };
@@ -92,7 +92,7 @@ async function main() {
     ]) {
       await start(id);
       await page.locator('#admissionIntro').click();
-      await page.locator('#btnOps').click();
+      await openOperationGroup(page, 'trauma');
       assert.match(await rows.getByRole('button', { name: /^急诊手术止血/ }).innerText(), /脾破裂、宫外孕破裂或肢体创伤出血/);
       assert.match(await rows.getByRole('button', { name: /^创伤手术止血/ }).innerText(), /坠落多发伤的腹腔出血/);
       const bleeding = () => page.evaluate(id => window.__LIFE_GAME.S.bleedingSites[id], id);

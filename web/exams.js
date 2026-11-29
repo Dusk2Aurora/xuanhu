@@ -24,6 +24,7 @@ const EXAMS = {
   pupils: { group: 'neuro', name: '检查双侧瞳孔', desc: '比较两侧瞳孔大小与对光反应。' },
   airway: { group: 'resp', name: '观察气道与呼吸', desc: '观察胸廓起伏、呼吸频率及气道分泌物。' },
   lungs: { group: 'resp', name: '双肺听诊', desc: '比较双侧呼吸音与附加音。' },
+  central_pulse: { group: 'circ', name: '检查中央脉搏', reportName: '中央脉搏', desc: '触查颈动脉或股动脉，区分自主脉搏与按压产生的波动。' },
   circulation: { group: 'circ', name: '循环与末梢灌注', desc: '检查脉搏、末梢灌注、颈静脉及心音，并复核模拟血管收缩驱动。' },
   bilateral_bp: { group: 'circ', name: '双臂血压', desc: '分侧记录上臂袖带血压，结合症状和脉搏复核分支灌注。' },
   legs: { group: 'circ', name: '比较双下肢', desc: '检查双下肢有无不对称肿胀、水肿或末梢灌注异常。' },
@@ -144,6 +145,14 @@ function bedside(S, type, E) {
         row('口咽分泌物', cholinergic(S) >= 0.25 ? '口腔分泌物明显增多' :
           withTag(S, 'burn') ? '口鼻周围可见烟灰' : '未见明显分泌物积聚'),
       ];
+      break;
+    }
+    case 'central_pulse': {
+      const present = E.hasPulse(S);
+      const weak = E.bp(S).map < 65;
+      const result = present ? (weak ? '可触及，微弱' : '可触及') : '未触及自主搏动';
+      values.centralPulse = Number(present);
+      rows = [row('中央脉搏', result, (!present || weak) && '异常')];
       break;
     }
     case 'circulation': {

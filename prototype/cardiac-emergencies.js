@@ -7,7 +7,6 @@ const RHYTHM_LABELS = Object.freeze({
   monomorphic_vt: '单形性室性心动过速', pulseless_vt: '单形性室性心动过速',
 });
 const OBSERVATION_SECONDS = 5 * 60;
-const RECENT_PULSE = 120;
 const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
 
 function isArrest(S) {
@@ -36,11 +35,6 @@ function rhythmSettled(S, pressure) {
   return S.rhythm === 'sinus' || hasControlledRhythm(S);
 }
 
-function hasRepeatEcg(S) {
-  return S.cardiacStableSince != null && S.diagnosticReports?.some(report => report.type === 'ecg' &&
-    report.sampledAt >= S.cardiacStableSince);
-}
-
 function observation(S) {
   if (S.cardiacStableSince == null) return null;
   const endsAt = S.cardiacStableSince + OBSERVATION_SECONDS;
@@ -52,7 +46,6 @@ function followUp(S, issue) {
   if (S.cardiacStableSince == null || observation(S)) {
     reasons.push(issue('维持心律及灌注稳定并留观 5 个模拟分钟', false));
   }
-  if (!hasRepeatEcg(S)) reasons.push(issue('病情稳定后需复查十二导联心电图', false));
   return reasons;
 }
 
@@ -64,7 +57,7 @@ function rate(S) {
       const rateControl = Math.min(0, S.mod.hr || 0) * 2.2;
       const triggerDrive = S.afTrigger === 'infection' ? 40 * S.infection + 5 * Math.max(0, S.temp - 37.4)
         : afTriggerActive(S) ? 24 : 0;
-      return clamp((baseline ?? 146) + triggerDrive + rateControl - (adenosine ? 45 : 0), 40, 210);
+      return clamp((baseline ?? 146) + triggerDrive + rateControl - (adenosine ? 45 : 0), S.paced ? 62 : 40, 210);
     }
     case 'avnrt':
       return (baseline ?? 180) - (S.t < (S.vagalSlowUntil ?? -Infinity) ? 22 : 0) - (adenosine ? 35 : 0);
@@ -113,11 +106,6 @@ function advance(S, dtSec, { bp, drugActivity, restoreSinusRhythm, triggerPulsel
 
   const rhythmAndPerfusionStable = rhythmSettled(S, bp(S));
   S.cardiacStableSince = rhythmAndPerfusionStable ? (S.cardiacStableSince ?? S.t) : null;
-  if (!rhythmAndPerfusionStable && S.cardiologyHandoffAt != null) {
-    S.cardiologyHandoffAt = null;
-    S.cardiologyDisposition = null;
-    S.log.push([fmt(S.t), '灌注或心律状态变化，暂缓转运并重新评估。', 'warn', S.t]);
-  }
 }
 
 function medication(S, id, dose, { restoreSinusRhythm, refreshCardiacCirculation, fmt, deductActionScore }) {
@@ -149,25 +137,10 @@ function medication(S, id, dose, { restoreSinusRhythm, refreshCardiacCirculation
   }
 }
 
-function actions({ hasPulse, bp, restoreSinusRhythm, refreshCardiacCirculation, updateCirculation, appendReport,
+function actions({ hasPulse, bp, restoreSinusRhythm, refreshCardiacCirculation, updateCirculation,
   allowsRiskyActions, deductActionScore }) {
   const log = (S, message, severity = 'warn') => S.log.push(['操作', message, severity, S.t]);
   return {
-    check_pulse: {
-      name: '检查中央脉搏', cost: 0,
-      desc: '触查颈动脉或股动脉，区分自主脉搏与按压产生的波动。',
-      apply(S) {
-        if (!S.running) return;
-        const present = hasPulse(S);
-        const pressure = bp(S);
-        const result = present ? (pressure.map < 65 ? '可触及，微弱' : '可触及') : '未触及自主搏动';
-        const report = appendReport(S, { type:'central_pulse', kind:'exam', name:'中央脉搏',
-          rows:[{ label:'中央脉搏', value:result, ...(!present || pressure.map < 65 ? { flag:'异常' } : {}) }],
-          values:{ centralPulse: Number(present) }, sampledAt:S.t, reportedAt:S.t });
-        S.centralPulseCheck = { t:S.t, rhythm:S.rhythm, present };
-        S.log.push(['操作', `中央脉搏 · ${result}`, present ? 'info' : 'bad', S.t, report.id]);
-      },
-    },
     valsalva: {
       name: '改良 Valsalva 动作', cost: 0,
       desc: '血流动力学稳定、能配合的规则窄 QRS 心动过速，可尝试迷走神经动作。',
@@ -234,31 +207,6 @@ function actions({ hasPulse, bp, restoreSinusRhythm, refreshCardiacCirculation, 
         if (afTriggerActive(S)) S.afRelapseAt = S.t + 45;
       },
     },
-    cardiology_handoff: {
-      name: '心内科接管 / 转入心电监护', cost: 0,
-      desc: '三度房室传导阻滞起搏或室速终止后，确认中央脉搏、复查心电并留观，完成监护交接。',
-      apply(S) {
-        if (!S.running) return;
-        const heartBlock = S.tags.includes('completeHeartBlock');
-        const ventricularTachycardia = S.tags.includes('monomorphicVt');
-        if (!heartBlock && !ventricularTachycardia) { log(S, '本操作用于三度房室传导阻滞或室速处置后的监护交接。'); return; }
-        if (S.cardiologyHandoffAt != null) { log(S, '心内科已接管，等待确认转科。', 'info'); return; }
-        if (S.cardiacStableSince == null || observation(S) || !hasRepeatEcg(S) || !rhythmSettled(S, bp(S))) {
-          log(S, '接管前需维持心律及灌注稳定并留观，复查十二导联心电图。');
-          return;
-        }
-        const pulse = S.centralPulseCheck;
-        if (!pulse?.present || pulse.rhythm !== S.rhythm ||
-            pulse.t < (heartBlock ? S.pacingStartedAt : S.cardiacStableSince) || S.t - pulse.t > RECENT_PULSE) {
-          log(S, heartBlock ? '请重新检查中央脉搏，确认起搏伴有效机械夺获。' : '请重新检查中央脉搏，确认自主循环持续。');
-          return;
-        }
-        S.cardiologyHandoffAt = S.t;
-        S.cardiologyDisposition = heartBlock ? 'cardiology' : 'cardiac_monitoring';
-        log(S, heartBlock ? '心内科已接管。维持临时起搏和转运监护，继续评估永久起搏。'
-          : '心内科已接管，转入持续心电监护并评估室速病因及复发风险。', 'good');
-      },
-    },
   };
 }
 
@@ -300,13 +248,12 @@ const completeBlock = {
   init:{ rhythm:'complete_block', hr:33, ventricularRate:33, atrialRate:82, sv:62, svr:20, vol:4.77, rr:17, lac:2.2 },
   history:[[35, '患者自述', '站立时眼前发黑，坐下后仍乏力、头晕。'],
     [10, '院前交接', '脉搏明显缓慢，能回答问题，末梢皮肤偏凉。']],
-  goal:['用心电图区分心房与心室节律','临时起搏后确认电及机械夺获，持续监测灌注','在持续监护下由心内科接管，评估永久起搏'],
+  goal:['用心电图区分心房与心室节律','起搏后复评脉搏和灌注','维持心室率与灌注稳定 5 个模拟分钟'],
   hint:'缓慢心室率伴低灌注时，检查房室传导并尽早准备起搏。复查心电与中央脉搏，判断是否有有效夺获。',
   personalize(init, rnd) { init.atrialRate = 78 + Math.floor(rnd() * 12); },
   check(S, issue) {
     const reasons = followUp(S, issue);
-    if (!S.paced) reasons.push(issue('严重传导阻滞尚无可靠起搏支持'));
-    if (S.cardiologyHandoffAt == null) reasons.push(issue('需完成心内科接管后方可结束急诊留观'));
+    if (S.rhythm === 'complete_block' && !S.paced) reasons.push(issue('严重传导阻滞尚无可靠起搏支持'));
     return reasons;
   },
 };
@@ -318,17 +265,9 @@ const vt = {
   history:[[20, '家属转述', '突然诉胸部不适，随后脸色苍白、头晕。'],
     [4, '院前交接', '心电监护出现持续规则宽 QRS 心动过速，患者勉强能应答。'],
     [null, '既往病历与用药记录', '有陈旧心肌梗死病史。', 'medications']],
-  goal:['结合宽 QRS 节律和中央脉搏判断是否为心脏骤停','有脉低灌注时同步复律，失脉时按压并非同步除颤','复评自主循环，复查心电并留观后转入持续监护'],
+  goal:['结合宽 QRS 节律和中央脉搏判断是否为心脏骤停','有脉低灌注时同步复律，失脉时按压并非同步除颤','室速终止后维持心律及灌注稳定 5 个模拟分钟'],
   hint:'规则宽 QRS 心动过速需立即检查中央脉搏。根据是否有自主循环和灌注是否充分选择急救处置。',
-  check(S, issue) {
-    const reasons = followUp(S, issue);
-    if (S.rhythm === 'sinus' && (!S.centralPulseCheck?.present ||
-        S.centralPulseCheck.rhythm !== 'sinus' || S.centralPulseCheck.t < S.cardiacStableSince)) {
-      reasons.push(issue('处置后需复查中央脉搏，确认自主循环', false));
-    }
-    if (S.cardiologyHandoffAt == null) reasons.push(issue('需转入持续心电监护后方可结束急诊留观'));
-    return reasons;
-  },
+  check: followUp,
 };
 
 const modules = [af, avnrt, completeBlock, vt];

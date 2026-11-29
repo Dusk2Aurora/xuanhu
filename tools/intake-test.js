@@ -3,6 +3,7 @@ require('../prototype/substances.js');
 const E = require('../prototype/engine.js');
 const G = require('../prototype/generator.js');
 const I = require('../prototype/intake.js');
+const SHARE = require('../prototype/share.js');
 
 function discover(S, chart) {
   for (const source of chart.sources.filter(source => source.available)) {
@@ -245,4 +246,35 @@ for (const seed of [42, 43]) {
   assert.equal(old.prehospitalAccess, undefined);
   assert.equal(old.patient.name, incoming.patient.name);
 }
-console.log('入院问诊回归通过');
+{
+  const seed = 3;
+  const S = E.create(G.generate(7, seed));
+  I.init(S, 7);
+  const admissionCode = SHARE.make(S);
+  assert.match(admissionCode, /^HX2-/);
+  assert.ok(admissionCode.length < 150);
+  const { name: n, sex: x, age: a, weight: w, height: h } = S.patient;
+  assert.deepEqual(SHARE.parse(admissionCode), {
+    ok: true, data: { v: 2, c: 'gen', s: seed, g: G.VERSION, d: 7, p: { n, x, a, w, h } },
+  });
+  for (const count of [0, 5, 80, 120, 200]) {
+    S.t = count * 60;
+    const doses = Math.floor(count / 2);
+    S.given = Array.from({ length: doses }, (_, i) => ({ t: i * 60, id: 'insulin', d: 2, unit: 'U', infusionMinutes: 60 }));
+    S.log = Array.from({ length: count - doses }, (_, i) => ['00:00', '操作 静脉通路', '', i * 60]);
+    assert.equal(SHARE.make(S), admissionCode, `${count} 条操作后会诊码一致`);
+  }
+  S.finalScore = 23;
+  E.endCase(S, 'death', '测试结局');
+  assert.equal(SHARE.make(S), admissionCode);
+  const wrapped = admissionCode.match(/.{1,30}/g).join('\n');
+  const restarted = SHARE.rebuild(SHARE.parse(wrapped).data, E);
+  I.init(restarted, 7);
+  assert.deepEqual(restarted.patient, S.patient);
+  assert.deepEqual(restarted.cas.cases, S.cas.cases);
+  assert.deepEqual([restarted.t, restarted.seed, restarted.intake.difficulty, restarted.running, restarted.death], [0, seed, 7, true, null]);
+  assert.deepEqual([restarted.given.length, restarted.log.length, restarted.intake.known.length], [0, 0, 0]);
+  assert.match(SHARE.parse(admissionCode.slice(0, -1)).err, /截断/);
+  assert.match(SHARE.parse('HX2-').err, /不完整/);
+}
+console.log('入院问诊与会诊码回归通过');

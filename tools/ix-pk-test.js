@@ -3,7 +3,6 @@ require('../prototype/substances.js');
 require('../prototype/mentor.js');
 const CASEGEN = require('../prototype/generator.js');
 const E = require('../prototype/engine.js');
-const SHARE = require('../prototype/share.js');
 
 /* 固定病人身份：对照与处置必须是同一个人，否则性别/年龄差异会污染结论 */
 try { const _E = require('../prototype/engine.js'); _E.setIdentity && _E.setIdentity({ name:'测试患者', sex:'男', age:45, weight:70, height:172 }); } catch (e) {}
@@ -186,10 +185,8 @@ for (const [pump, other] of [['norepi', 'chlorpromazine'], ['heparin', 'aspirin'
   ok('累计输注满 2 U 后只余药效衰减', Math.abs(atEnd - expectedAtEnd) < 1e-9 &&
     Math.abs(E.insulinActivity(restored) - atEnd * Math.exp(-1 / 90)) < 1e-9);
 
-  const shared = SHARE.parse(SHARE.make(restored));
-  const [action] = shared.data?.a || [];
-  ok('会诊码保留新泵入的总量和时长', shared.ok && action?.[3] === 2 &&
-    action?.[4]?.minutes === 60 && action[4].unit === 'U');
+  const [action] = restored.given;
+  ok('给药记录保留新泵入的总量和时长', action?.d === 2 && action.infusionMinutes === 60 && action.unit === 'U');
 }
 
 /* 停掉同一时刻的其中一笔胰岛素医嘱，保存另一笔的完整输注。 */
@@ -394,11 +391,10 @@ for (const [id, rate, unit, halfLife] of [
   const concentration = effect => 3 * effect / (4 - effect);
   ok(`${sub.n} 停泵一个半衰期后浓度减半`,
     Math.abs(concentration(E.pumpEffect(restored, id)) - concentration(adjusted) / 2) < 1e-9);
-  const shared = SHARE.parse(SHARE.make(restored));
-  const orders = shared.data?.a || [];
-  ok(`${sub.n} 会诊码保留开始、改速与停泵`, shared.ok && orders.length === 3 &&
-    orders.every((order, i) => order[4]?.pumpAction === ['start', 'adjust', 'stop'][i] && order[4].unit === unit) &&
-    orders[2][3] === rate / 2);
+  const orders = restored.given;
+  ok(`${sub.n} 给药记录保留开始、改速与停泵`, orders.length === 3 &&
+    orders.every((order, i) => order.pumpAction === ['start', 'adjust', 'stop'][i] && order.unit === unit) &&
+    orders[2].d === rate / 2);
   const residual = E.pumpEffect(restored, id);
   ok(`${sub.n} 重新开泵时延续停泵后的残余浓度`,
     E.give(restored, id) === rate && E.pumpEffect(restored, id) === residual);
@@ -533,11 +529,11 @@ for (const [id, rate, unit, halfLife] of [
   CASEGEN.step(restored, 60, E);
   E.tick(restored, 60);
   const completion = restored.log.filter(([, line]) => line.includes('左乙拉西坦 静滴完成'));
-  const order = SHARE.parse(SHARE.make(restored)).data?.a.find(([, , drug]) => drug === id);
-  ok('左乙拉西坦静滴止惊，存档续接准确记录完成时点和会诊途径',
+  const order = restored.given.find(drug => drug.id === id);
+  ok('左乙拉西坦静滴止惊，存档续接准确记录完成时点和给药途径',
     !E.convulsionSigns(restored) && E.convulsionSigns(control) &&
     completion.length === 1 && completion[0][3] === 900 &&
-    order?.[3] === 2000 && order[4]?.minutes === 15 && order[4]?.unit === 'mg' && order[4]?.route === '静滴');
+    order?.d === 2000 && order.infusionMinutes === 15 && order.unit === 'mg' && order.route === '静滴');
 }
 
 /* 左乙拉西坦提前停用后，已输入的药量仍按延迟时间起效和衰减。 */
@@ -600,9 +596,8 @@ for (const [id, rate, unit, halfLife] of [
     S.log[0][1] === '给予 胰岛素 2U（静推）');
   S.pk[0].route = S.given[0].route = '泵入';
   E.tick(S, 60);
-  const shared = SHARE.parse(SHARE.make(S));
-  ok('旧泵入记录保持原有药效且会诊编码兼容', E.insulinActivity(S) < 0.2 &&
-    !S.log.some(([, line]) => line.includes('泵入完成')) && shared.data?.a[0].length === 4);
+  ok('旧泵入记录保持原有药效', E.insulinActivity(S) < 0.2 &&
+    !S.log.some(([, line]) => line.includes('泵入完成')));
 }
 
 console.log(`相互作用与输注 PK 测试：${pass}/${pass+fail} 通过`);

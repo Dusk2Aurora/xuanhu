@@ -101,8 +101,12 @@ async function assertSignedOutcome(page, prompt, status) {
   assert.equal(await recordCount(page), 1);
   const shared = await page.locator('#detail .case-share textarea').evaluate(el => window.SHARE.parse(el.value).data);
   const record = await page.evaluate(() => JSON.parse(localStorage.getItem('life.records'))[0]);
-  assert.deepEqual([shared.o, shared.p.n, shared.sc], [status === 'failed' ? 'failed' : 'discharge', record.患者, record.评分]);
-  assert.equal(!!shared.penalized, status === 'penalized');
+  assert.equal(shared.v, 2);
+  assert.equal(shared.p.n, record.患者);
+  assert.equal(shared.o, undefined);
+  assert.equal(shared.sc, undefined);
+  assert.equal(shared.penalized, undefined);
+  assert.equal(record.签字评估.status, status);
 }
 
 async function startSodiumObservation(page) {

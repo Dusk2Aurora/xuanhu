@@ -43,6 +43,7 @@ async function main() {
     await rows.filter({ hasText: '切换病例' }).click();
     /* 病名已匿名化：教学病例按序号列出，第 1 个是高钾血症 */
     await rows.filter({ hasText: '教学病例 1' }).click();
+    const admissionCode = await page.evaluate(() => window.SHARE.make(window.__LIFE_GAME.S));
     const assessment = await page.evaluate(() => {
       const { S, E } = window.__LIFE_GAME;
       if (S.caseId !== 'hyperkalemia') throw Error('未能切换至固定病例');
@@ -66,7 +67,8 @@ async function main() {
     await page.waitForFunction(() => window.__LIFE_GAME.beds.length === 0);
     await page.getByText('分享本例', { exact: true }).click();
     const shareCode = await page.getByLabel('本例分享码').inputValue();
-    assert.match(shareCode, /^HX1-/);
+    assert.match(shareCode, /^HX2-/);
+    assert.equal(shareCode, admissionCode);
     await page.getByText('接诊病历', { exact: true }).click();
     assert.match(await page.locator('.case-review-body details[open]').filter({ hasText: '接诊病历' }).innerText(), /接诊首测/);
     await page.reload();
@@ -86,10 +88,15 @@ async function main() {
     await page.locator('#detailX').click();
     await page.locator('#sheetClose').click();
     await page.locator('#lobby [data-act="consult"]').click();
+    await page.locator('#cIn').fill(shareCode.slice(0, -1));
+    await page.locator('#cParse').click();
+    assert.match(await page.locator('#cPreview').innerText(), /截断/);
+    assert.equal(await page.locator('#cTake').count(), 0);
     await page.locator('#cIn').fill(shareCode);
     await page.locator('#cParse').click();
-    assert.match(await page.locator('#cPreview').innerText(), /结局：出院/);
-    assert.ok((await page.locator('#cPreview').innerText()).includes('评分 ' + records[0].评分));
+    const preview = await page.locator('#cPreview').innerText();
+    assert.ok(preview.includes(records[0].患者));
+    assert.doesNotMatch(preview, /高钾|出院|评分|用时|处置/);
     await page.locator('#cTake').click();
     const resumed = await page.evaluate(() => {
       const { S } = window.__LIFE_GAME;

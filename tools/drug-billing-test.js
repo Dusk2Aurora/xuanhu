@@ -419,10 +419,11 @@ const earnedNoPressor = S => {
   }
 
   const treated = bed(70, scenario);
+  const admissionCode = SHARE.make(treated);
   E.give(treated, 'norepi');
-  const preview = SHARE.parse(SHARE.make(treated)).data;
-  assert.ok(preview.a.some(order => order[2] === 'norepi'));
-  const retaken = SHARE.rebuild(preview, E);
+  assert.ok(treated.given.some(order => order.id === 'norepi'));
+  assert.equal(SHARE.make(treated), admissionCode);
+  const retaken = SHARE.rebuild(SHARE.parse(admissionCode).data, E);
   assert.equal(retaken.drugCost, 0);
   assert.equal(earnedNoPressor(retaken), true, '会诊接手从接诊初始状态独立累计用药');
 }

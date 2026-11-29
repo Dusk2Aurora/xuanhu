@@ -49,7 +49,7 @@ const PAGES = [
   {
     id: 'exam', title: '查体与开检查', html: `
       <div class="tut-h">先便宜、快、能定位的</div>
-      <div class="tut-row"><b>床旁查体</b><span>10 项：意识与抽搐、双侧瞳孔、气道与呼吸、双肺听诊、循环灌注、双下肢、腹部、尿量等。立即出结果。</span></div>
+      <div class="tut-row"><b>床旁查体</b><span>可评估意识与抽搐、气道与呼吸、中央脉搏、末梢灌注、腹部和尿量等。立即出结果。</span></div>
       <div class="tut-row"><b>快速床旁</b><span>指尖血糖、床旁血酮、12 导联和右胸导联心电图。几分钟出结果。</span></div>
       <div class="tut-row"><b>常规化验</b><span>血气、电解质+肾功、血常规、乳酸、凝血。有采样与回报延迟。</span></div>
       <div class="tut-row"><b>影像</b><span>床旁胸片、床旁超声、CT。用来确认气胸、肺水、积液、出血。</span></div>
@@ -174,7 +174,7 @@ const PAGES = [
       <div class="tut-row"><b>行医手册</b><span>记录你遇到过的诊断、用过的疗法、踩过的坑。没遇到过就不会有。</span></div>
       <div class="tut-row"><b>指标走势</b><span>血压、心率、血钾、血糖等随时间变化。判断趋势靠它。</span></div>
       <div class="tut-row"><b>病历档案</b><span>已结束病例的归档，可回看诊断与处置。病名在这里出现。</span></div>
-      <div class="tut-row"><b>会诊</b><span>把病例导出成会诊码，交给别人接手或复盘。</span></div>
+      <div class="tut-row"><b>会诊</b><span>分享病例开局，对方可以从入院时接诊同一位患者。</span></div>
       <div class="tut-row"><b>统计 / 成就</b><span>出院率、平均耗时费用、最常犯的错。</span></div>`,
   },
   {

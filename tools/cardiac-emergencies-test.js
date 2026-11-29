@@ -8,7 +8,7 @@ const apply = (S, action) => E.ACTIONS[action].apply(S);
 
 function drive(S) {
   if (!S.running || !tags.some(tag => S.tags.includes(tag))) return;
-  if (!S.centralPulseCheck) apply(S, 'check_pulse');
+  if (!S.centralPulseCheck) E.examine(S, 'central_pulse');
   if (!S.tests.ecg) E.orderTest(S, 'ecg');
 
   if (S.rhythm === 'af') {
@@ -43,14 +43,6 @@ function drive(S) {
     if (S.t - (S.lastDefibrillationAt ?? -Infinity) >= 10) apply(S, 'defib');
   }
 
-  if (S.cardiacStableSince == null) return;
-  if (S.tests.ecg.done && S.labSnap.ecg.t < S.cardiacStableSince) E.orderTest(S, 'ecg');
-  if ((S.tags.includes('completeHeartBlock') || S.tags.includes('monomorphicVt')) &&
-      S.cardiologyHandoffAt == null && S.t - S.cardiacStableSince >= 300 &&
-      S.tests.ecg.done && S.labSnap.ecg.t >= S.cardiacStableSince) {
-    apply(S, 'check_pulse');
-    apply(S, 'cardiology_handoff');
-  }
 }
 
 function step(S, seconds) {
@@ -102,12 +94,34 @@ function testCardiacEmergencies() {
   apply(block, 'pace');
   assert.equal(block.rhythm, 'complete_block');
   assert.ok(block.paced && block.hr === 70 && E.bp(block).map > lowPerfusion);
-  apply(block, 'cardiology_handoff');
-  assert.equal(block.cardiologyHandoffAt, undefined);
+  assert.equal(E.dischargeCheck(block).ok, false);
+  block.cardiologyDisposition = 'cardiology'; // in-progress bed from v1.59.7
+  step(block, 360);
+  assert.ok(E.dischargeCheck(block).ok, E.dischargeCheck(block).reasons.join(', '));
+  assert.equal(block.paced, 1);
+  assert.equal(E.signDischarge(block).disposition, undefined);
+  for (const diff of [1, 6, 7]) {
+    const healthy = E.create('exploration');
+    healthy.diff = diff;
+    apply(healthy, 'pace');
+    assert.ok(!healthy.paced, '正常心率不可置入临时起搏器');
+    healthy.hr = 45;
+    healthy.sv = 105;
+    assert.ok(E.bp(healthy).sys >= 90 && E.bp(healthy).map >= 65);
+    apply(healthy, 'pace');
+    assert.ok(!healthy.paced, '灌注良好的窦缓无需临时起搏');
+    healthy.sv = 50;
+    apply(healthy, 'pace');
+    assert.ok(healthy.paced && healthy.hr >= 62, '有脉心动过缓伴灌注异常可起搏');
+  }
 
   const vt = admit('monomorphicVt', 2);
-  apply(vt, 'check_pulse');
+  const initialPulse = E.examine(vt, 'central_pulse');
   assert.equal(vt.centralPulseCheck.present, true);
+  assert.equal(initialPulse.values.centralPulse, 1);
+  assert.equal(initialPulse.rows[0].value, '可触及，微弱');
+  assert.equal(initialPulse.sampledAt, vt.t);
+  assert.equal(initialPulse.reportedAt, vt.t);
   assert.equal(E.isArrest(vt), false);
   assert.ok(E.bp(vt).map > 0 && vt.rr > 0 && vt.gcs > 3);
   const delayedVt = admit('monomorphicVt', 2);
@@ -116,6 +130,8 @@ function testCardiacEmergencies() {
   assert.equal(delayedVt.arrests, 1);
 
   const pvt = admit('monomorphicVt', 3);
+  apply(pvt, 'pace');
+  assert.ok(!pvt.paced, '无脉室速不可置入临时起搏器');
   assert.equal(E.isArrest(pvt), true);
   assert.equal(pvt.arrests, 0);
   assert.equal(pvt.gcs, 3);
@@ -128,9 +144,11 @@ function testCardiacEmergencies() {
   assert.equal(pvt.lastCardioversionAt, 0);
   apply(pvt, 'cpr');
   assert.ok(E.bp(pvt).map > 0);
-  apply(pvt, 'check_pulse');
+  const absentPulse = E.examine(pvt, 'central_pulse');
   assert.equal(pvt.centralPulseCheck.present, false);
-  assert.equal(E.reports(pvt, 'central_pulse').at(-1).values.centralPulse, 0);
+  assert.equal(absentPulse.values.centralPulse, 0);
+  assert.equal(absentPulse.rows[0].flag, '异常');
+  assert.equal(pvt.log.at(-1)[4], absentPulse.id);
   apply(pvt, 'defib');
   assert.equal(pvt.rhythm, 'pulseless_vt');
   step(pvt, 10);
@@ -139,6 +157,9 @@ function testCardiacEmergencies() {
   assert.equal(pvt.roscAt, 10);
   assert.equal(pvt.vtTerminatedAt, 10);
   assert.equal(pvt.cprUntil, null);
+  const repeatPulse = E.examine(pvt, 'central_pulse');
+  assert.deepEqual(pvt.centralPulseCheck, { t: pvt.t, rhythm: 'sinus', present: true });
+  assert.deepEqual(E.reports(pvt, 'central_pulse'), [absentPulse, repeatPulse]);
 
   const unsupportedShock = admit('completeHeartBlock', 2);
   unsupportedShock.diff = 1;
@@ -163,7 +184,7 @@ function testCardiacEmergencies() {
         step(S, 5);
       }
       assert.ok(E.dischargeCheck(S).ok, `${tag} seed ${seed}: ${E.dischargeCheck(S).reasons.join(', ')}`);
-      assert.ok(E.reports(S, 'ecg').some(report => report.sampledAt >= S.cardiacStableSince));
+      assert.ok(S.t - S.cardiacStableSince >= 300 - 1e-7);
       if (tag === 'atrialFibrillationRvr') {
         assert.equal(S.rhythm, 'af');
         if (seed === 1) {
@@ -174,12 +195,11 @@ function testCardiacEmergencies() {
       }
       if (tag === 'monomorphicVt' && seed === 4) assert.ok(S.given.some(order => order.id === 'amiodarone' && order.infusionMinutes));
       const outcome = E.signDischarge(S);
-      if (tag === 'completeHeartBlock') assert.equal(outcome.disposition, 'cardiology');
-      else if (tag === 'monomorphicVt') assert.equal(outcome.disposition, 'cardiac_monitoring');
-      else assert.equal(outcome.status, 'normal');
+      assert.equal(outcome.status, 'normal');
+      assert.equal(outcome.disposition, undefined);
     }
   }
-  console.log('急诊心律病例、鉴别脉搏、处置与监护交接通过');
+  console.log('急诊心律病例、鉴别脉搏、起搏指征与稳定出院通过');
 }
 
 if (require.main === module) testCardiacEmergencies();

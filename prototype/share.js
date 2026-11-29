@@ -1,20 +1,15 @@
 /* ==========================================================================
- * 会诊码：把一个病例（病例种子 + 病人身份 + 处置记录 + 结局）压成一段文本，
- * 玩家之间复制粘贴即可共享，不需要服务器。
+ * 会诊码：共享重建接诊所需的病例来源、难度和患者身份。
  *
- *   LIFE.SHARE.make(S)   → 会诊码字符串
- *   LIFE.SHARE.parse(str)→ { ok, data } / { ok:false, err }
- *   LIFE.SHARE.apply(data, E) → 重建出同一例（返回新的 S）
- *
- * 设计要点：
- *  - 只存"重放所需的最小信息"：病例标识、病人身份、处置时间轴、结局
- *  - 文本用 base64url（无 +/= ），可直接粘贴到聊天框
- *  - 带版本号与校验位，防止截断后还原出错
+ *   SHARE.make(S)          → HX2 会诊码
+ *   SHARE.parse(str)       → { ok, data } / { ok:false, err }
+ *   SHARE.shorten(str)     → 将旧档案会诊码转换成 HX2
+ *   SHARE.rebuild(data, E) → 重建同一例的接诊状态
  * ========================================================================== */
 (function (root) {
   'use strict';
 
-  const V = 1;
+  const V = 2;
   const b64 = {
     enc(str) {
       const bytes = new TextEncoder().encode(str);
@@ -39,73 +34,54 @@
     return (h >>> 0).toString(36).slice(-4);
   }
 
-  function make(S) {
-    if (!S || !S.cas) return null;
-    const isGen = S.cas.id === 'gen' || S.caseId === 'gen';
-    const difficulty = S.intake?.difficulty ?? S.diff ?? S.cas.diff ?? 3;
-    const ed = difficulty >= 6;
-    const p = S.patient || {};
-    const actions = [];
-    for (const g of (S.given || [])) {
-      const action = ['d', Math.round(g.t), g.id, +g.d];
-      if (g.infusionMinutes) {
-        const infusion = { minutes: g.infusionMinutes, unit: g.unit };
-        if (g.route && g.route !== '泵入') infusion.route = g.route;
-        action.push(infusion);
-      } else if (g.pumpAction) action.push({ pumpAction: g.pumpAction, unit: g.unit });
-      actions.push(action);
-    }
-    /* 旧日志只保留 HH:mm，新日志保留精确模拟秒数。 */
-    const toSec = (t) => {
-      const m = String(t || '').match(/(\d+):(\d+)/);
-      return m ? (+m[1]) * 3600 + (+m[2]) * 60 : 0;
-    };
-    for (const l of (ed ? [] : S.log || [])) {
-      if (String(l[1]).startsWith('操作')) actions.push(['a', l[3] ?? toSec(l[0]), String(l[1]).replace(/^操作\s*/, '').slice(0, 36), 0]);
-    }
-    actions.sort((x, y) => x[1] - y[1]);
-    const review = S.dischargeOutcome;
-    const failed = review?.status === 'failed';
-    const reason = S.death?.reason || (failed ? review.majorReasons?.[0] : '');
-    const finished = !!(S.death || S.discharged || failed);
-    const score = typeof root.LIFE?.finalScore === 'function'
-      ? root.LIFE.finalScore(S) : (S.finalScore ?? S.score ?? 100);
+  function encodeAdmission({ c, s, g, d, p = {} }) {
     const payload = {
       v: V,
-      c: isGen ? 'gen' : (S.caseId || S.cas.id),
-      s: isGen ? (S.seed != null ? S.seed : (S.cas.seed || 0)) : 0,
-      g: isGen ? (S.cas.genVersion || 1) : undefined,
-      d: difficulty,
-      p: { n: p.name || '', x: p.sex || '男', a: p.age || 45, w: p.weight || 70, h: p.height || 170 },
-      t: Math.round((S.t || 0) / 60),
-      o: S.death ? 'death' : failed ? 'failed' : S.discharged ? 'discharge' :
-        S.cas.exploration && !S.running ? 'explored' : 'open',
-      penalized: review?.status === 'penalized' || undefined,
-      r: ed ? undefined : String(reason || '').slice(0, 20),
-      sc: (ed && !finished) || S.cas.exploration ? undefined : Math.round(score),
-      a: actions.slice(0, 120),
+      c,
+      s: c === 'gen' ? s ?? 0 : undefined,
+      g: c === 'gen' ? g ?? 1 : undefined,
+      d,
+      p: { n: p?.n || '患者', x: p?.x || '男', a: p?.a || 45, w: p?.w || 70, h: p?.h || 170 },
     };
     const body = b64.enc(JSON.stringify(payload));
-    return 'HX1-' + body + '-' + check(body);
+    return 'HX2-' + body + '-' + check(body);
+  }
+
+  function make(S) {
+    if (!S?.cas) return null;
+    const p = S.patient || {};
+    return encodeAdmission({
+      c: S.cas.id === 'gen' || S.caseId === 'gen' ? 'gen' : (S.caseId || S.cas.id),
+      s: S.seed ?? S.cas.seed,
+      g: S.cas.genVersion,
+      d: S.intake?.difficulty ?? S.diff ?? S.cas.diff ?? 3,
+      p: { n: p.name, x: p.sex, a: p.age, w: p.weight, h: p.height },
+    });
   }
 
   function parse(str) {
     if (!str) return { ok: false, err: '空内容' };
-    let s = String(str).trim().replace(/\s+/g, '');
-    if (!s.startsWith('HX1-')) return { ok: false, err: '不是会诊码（应以 HX1- 开头）' };
+    const s = String(str).trim().replace(/\s+/g, '');
+    const version = s.startsWith('HX2-') ? V : s.startsWith('HX1-') ? 1 : null;
+    if (!version) return { ok: false, err: '请粘贴以 HX2- 或 HX1- 开头的会诊码' };
     const body = s.slice(4);
     const dash = body.lastIndexOf('-');
-    if (dash < 0) return { ok: false, err: '会诊码不完整' };
+    if (dash < 0) return { ok: false, err: '会诊码不完整，请从原消息重新复制整段会诊码。' };
     const data = body.slice(0, dash);
     const sum = body.slice(dash + 1);
-    if (check(data) !== sum) return { ok: false, err: '会诊码校验失败（可能被截断）' };
+    if (check(data) !== sum) return { ok: false, err: '会诊码校验失败，可能在复制或发送时被截断。请让分享者重新发送完整会诊码。' };
     try {
       const obj = JSON.parse(b64.dec(data));
-      if (!obj || obj.v !== V) return { ok: false, err: '会诊码版本不支持' };
+      if (!obj || obj.v !== version) return { ok: false, err: '会诊码版本不支持' };
       return { ok: true, data: obj };
     } catch (e) {
       return { ok: false, err: '会诊码解析失败' };
     }
+  }
+
+  function shorten(str) {
+    const parsed = parse(str);
+    return parsed.ok ? encodeAdmission(parsed.data) : null;
   }
 
   /* 重建同一例（不重放处置，玩家自己接手） */
@@ -132,6 +108,6 @@
     return E.create(spec, identity);
   }
 
-  root.SHARE = { make, parse, rebuild, V };
+  root.SHARE = { make, parse, shorten, rebuild, V };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.SHARE;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

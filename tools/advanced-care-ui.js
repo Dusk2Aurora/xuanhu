@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { gameUrl, launchBrowser, enterWard } = require('./browser');
+const { gameUrl, launchBrowser, enterWard, openOperationGroup } = require('./browser');
 
 async function main() {
   const browser = await launchBrowser();
@@ -15,7 +15,7 @@ async function main() {
     await enterWard(page, { admit: true });
     const sheet = page.locator('#sheet.on');
     const choose = name => sheet.locator('.drow .nm').filter({ hasText: new RegExp('^' + name + '$') }).click();
-    const open = async () => { await page.locator('#btnOps').click(); await choose('高级设备与介入'); };
+    const open = async () => { await openOperationGroup(page, 'procedures'); await choose('高级设备与介入'); };
     const game = () => page.evaluate(() => {
       const { S, E } = window.__LIFE_GAME;
       return { cost: S.deviceCost || 0, setup: S.deviceSetupCost || 0, time: S.t, status: E.advancedDevice(S, 'vaEcmo') };
@@ -197,7 +197,7 @@ async function main() {
     await choose('确认启动新疗程');
     assert.equal((await tpeState()).cost, 24000);
     await page.locator('#sheetClose').click();
-    await page.locator('#btnOps').click();
+    await openOperationGroup(page, 'blood');
     const dialysis = sheet.getByRole('button', { name: /^血液透析/ });
     assert.ok(await dialysis.isDisabled());
     await page.evaluate(() => {

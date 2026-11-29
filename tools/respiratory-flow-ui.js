@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { launchBrowser, gameUrl, enterWard } = require('./browser');
+const { launchBrowser, gameUrl, enterWard, openOperationGroup } = require('./browser');
 
 async function setSlider(page, id, value, unit) {
   const slider = page.locator('#' + id);
@@ -43,10 +43,10 @@ async function main() {
       await page.waitForTimeout(200);
     };
     await closeSheetIfOpen();
-    await page.locator('#btnOps').click();
+    await openOperationGroup(page, 'respiratory');
     await page.locator('#sheetList .drow').filter({ hasText: '气管插管 + 机械通气' }).click();
     await closeSheetIfOpen();
-    await page.locator('#btnOps').click();
+    await openOperationGroup(page, 'respiratory');
     await page.locator('#sheetList .drow').filter({ hasText: '呼吸机设置' }).click();
     await setSlider(page, 'respFlowInput', 15, 'L/min');
     await setSlider(page, 'respRateInput', 20, '次/分');

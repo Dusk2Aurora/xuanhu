@@ -35,4 +35,11 @@ async function enterWard(page, { admit = false } = {}) {
   }
 }
 
-module.exports = { gameUrl, launchBrowser, enterWard };
+async function openOperationGroup(page, group) {
+  await page.locator('#btnOps').click();
+  const section = page.locator(`#sheet.on details[data-action-group="${group}"]`);
+  await section.waitFor();
+  if (await section.getAttribute('open') === null) await section.locator('summary').click();
+}
+
+module.exports = { gameUrl, launchBrowser, enterWard, openOperationGroup };

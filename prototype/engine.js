@@ -552,7 +552,7 @@ function craniotomyAssessment(S) {
 const ACTIONS = {
   ...EMERGENCY_CASES?.actions({ setBleedingRate, resolveProcedure }),
   ...CARDIAC_EMERGENCIES?.actions({ hasPulse, bp, restoreSinusRhythm, refreshCardiacCirculation, updateCirculation,
-    appendReport, allowsRiskyActions, deductActionScore }),
+    allowsRiskyActions, deductActionScore }),
   delivery: {
     name: '启动分娩流程', cost: 1600,
     desc: '启动重度子痫前期的产科处置。模拟流程耗时 10 分钟，胎盘娩出后母体血管痉挛才开始缓解。',
@@ -718,19 +718,28 @@ const ACTIONS = {
   },
   pace: {
     name: '临时起搏', cost: 520,
-    desc: '症状性心动过缓（心率 < 45 或伴低血压）时的确定性处理；阿托品只是过渡。',
+    desc: '用于有自主脉搏、伴灌注不良的心动过缓，或三度房室传导阻滞伴严重缓慢逸搏。起搏后复评心率、血压与中央脉搏。',
     apply: (S) => {
+      if (!S.running) return;
       if (S.paced) { S.log.push(['操作', '起搏器工作中', 'warn']); return; }
+      if (!hasPulse(S)) { S.log.push(['操作', '未启动起搏。当前无自主脉搏，请按骤停节律评估抢救。', 'warn']); return; }
+      const pressure = bp(S);
+      const poorPerfusion = pressure.sys < 90 || pressure.map < 65 || S.gcs < 13;
+      const slowEscape = S.rhythm === 'complete_block' && S.hr < 40;
+      const slowRhythm = ['sinus', 'complete_block', 'af'].includes(S.rhythm) && S.hr < 50;
+      if (!slowEscape && !(slowRhythm && poorPerfusion)) {
+        S.log.push(['操作', '未启动起搏。当前未见伴低灌注的缓慢心律或严重缓慢逸搏。', 'warn']);
+        return;
+      }
+      S.paced = 1;
+      S.pacingStartedAt = S.t;
       if (S.rhythm === 'complete_block') {
-        S.paced = 1;
-        S.pacingStartedAt = S.t;
         refreshCardiacCirculation(S);
         S.log.push(['操作', '临时起搏已启动，心室率 70 次/分。请查中央脉搏确认机械夺获。', 'good']);
-      } else if (S.rhythm === 'sinus' && (allowsRiskyActions(S) || S.hr < 48 || (S.hr < 60 && S.map < 65))) {
-        S.paced = 1;
-        S.log.push(['操作', '临时起搏器置入 → 心率托底 62 次/分', 'good']);
       } else {
-        deductActionScore(S, 3, '临时起搏 → 心率尚可，无适应证');
+        S.hr = Math.max(S.hr, 62);
+        updateCirculation(S);
+        S.log.push(['操作', '临时起搏器置入 → 心率托底 62 次/分', 'good']);
       }
     },
   },
@@ -3786,8 +3795,7 @@ function signDischarge(S) {
   if (S.death || S.discharged) return null;
   const { ok, reasons, majorReasons } = dischargeCheck(S);
   const status = ok ? 'normal' : majorReasons.length ? 'failed' : 'penalized';
-  const disposition = status === 'normal' ? S.cardiologyDisposition : null;
-  const outcome = { status, t: S.t, reasons, majorReasons, ...(disposition ? { disposition } : {}) };
+  const outcome = { status, t: S.t, reasons, majorReasons };
   endCase(S, 'discharge', null, outcome);
   return outcome;
 }
@@ -3911,15 +3919,23 @@ function auscultate(S) {
 
 function examine(S, type) {
   if (!Object.hasOwn(EXAMS, type)) return null;
+  if (type === 'central_pulse' && !S.running) return null;
   if (type === 'lungs') {
     auscultate(S);
     return S.diagnosticReports.at(-1);
   }
+  const exam = EXAMS[type];
   const generator = root.CASEGEN || (typeof module !== 'undefined' && module.exports ? require('./generator.js') : null);
-  const report = appendReport(S, { type, kind: 'exam', name: EXAMS[type].name,
+  const report = appendReport(S, { type, kind: 'exam', name: exam.reportName || exam.name,
     ...DIAGNOSTICS.bedside(S, type, { bp, hasPulse, convulsionSigns, vascularTone: generator?.vascularTone }),
     sampledAt: S.t, reportedAt: S.t });
-  S.log.push([fmt(S.t), `${report.name} · 已记录查体`, 'info', S.t, report.id]);
+  if (type === 'central_pulse') {
+    const present = !!report.values.centralPulse;
+    S.centralPulseCheck = { t: report.sampledAt, rhythm: S.rhythm, present };
+    S.log.push([fmt(S.t), `${report.name} · ${report.rows[0].value}`, present ? 'info' : 'bad', S.t, report.id]);
+  } else {
+    S.log.push([fmt(S.t), `${report.name} · 已记录查体`, 'info', S.t, report.id]);
+  }
   return report;
 }
 

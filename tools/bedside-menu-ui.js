@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { launchBrowser, gameUrl, enterWard } = require('./browser');
+const { launchBrowser, gameUrl, enterWard, openOperationGroup } = require('./browser');
 
 async function main() {
   const browser = await launchBrowser();
@@ -76,7 +76,7 @@ async function main() {
     await closeDetail();
 
     await give('胺碘酮', 'amiodarone');
-    await page.locator('#btnOps').click();
+    await openOperationGroup(page, 'procedures');
     await choose(procedure);
     await closeSheet();
     await page.locator('#btnBody').click();
@@ -217,7 +217,7 @@ async function main() {
     await heparinRow.getByRole('button', { name: '凝血复查', exact: true }).click();
     assert.equal(await rows.getByText('凝血功能', { exact: true }).isVisible(), true);
     await closeSheet();
-    await page.locator('#btnOps').click();
+    await openOperationGroup(page, 'respiratory');
     await choose('氯胺酮镇静镇痛');
     assert.match(await rows.locator('#dGo').innerText(), /氯胺酮 1mg\/kg（共 [\d.]+ mg）/);
     await rows.locator('#dGo').click();
@@ -256,7 +256,7 @@ async function main() {
       return game.S.cost;
     });
     await page.locator('#admissionIntro').click();
-    await page.locator('#btnOps').click();
+    await openOperationGroup(page, 'procedures');
     await choose(procedure);
     const pciState = () => page.evaluate(() => {
       const { S } = window.__LIFE_GAME;
@@ -268,7 +268,7 @@ async function main() {
     await page.reload();
     await enterWard(page);
     await page.evaluate(() => { window.__LIFE_GAME.S.t += 60; });
-    await page.locator('#btnOps').click();
+    await openOperationGroup(page, 'procedures');
     await choose(procedure);
     assert.deepEqual(await pciState(), first);
     assert.deepEqual(errors, []);

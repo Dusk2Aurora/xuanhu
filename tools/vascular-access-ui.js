@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { launchBrowser, gameUrl } = require('./browser');
+const { launchBrowser, gameUrl, openOperationGroup } = require('./browser');
 
 async function main() {
   const browser = await launchBrowser();
@@ -46,7 +46,7 @@ async function main() {
       await page.locator('#drugList [data-id="' + id + '"]').click();
     };
     const openAccess = async () => {
-      await page.locator('#btnOps').click();
+      await openOperationGroup(page, 'support');
       await choose('血管通路');
     };
     const checkRoutineOptions = async () => {
@@ -176,7 +176,7 @@ async function main() {
     assert.deepEqual(treated.lines.map(line => line.type), ['io']);
     await closeSheet();
 
-    await page.locator('#btnOps').click();
+    await openOperationGroup(page, 'procedures');
     await choose('高级设备与介入');
     const central = rows.getByRole('button', { name: /^超声引导中心静脉置管/ });
     assert.equal(await central.count(), 1);

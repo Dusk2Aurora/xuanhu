@@ -522,7 +522,7 @@ function isCurrentPatient(st) {
   return !!st?.running && st === S && beds[activeIdx]?.S === st;
 }
 
-function openSheet(title, sub, rows, patient) {
+function openSheet(title, sub, rows, patient, expandedGroups) {
   stopObservation();
   const list = $('#sheetList');
   const header = $('#sheetTitle');
@@ -536,18 +536,29 @@ function openSheet(title, sub, rows, patient) {
   delete $('#sheetTitle').dataset.testGroup;
   delete $('#sheetTitle').dataset.eligible;
   delete $('#sheetTitle').dataset.observation;
-  list.innerHTML = rows.map((r, i) => {
+  const items = [];
+  const renderRow = r => {
+    const i = items.push(r) - 1;
+    if (r.group) return `<details class="action-group" data-action-group="${r.group}"${expandedGroups.has(r.group) ? ' open' : ''}>
+      <summary>${escapeHtml(r.label)} <small>${r.rows.length} 项</small></summary>${r.rows.map(renderRow).join('')}</details>`;
     if (r.sec) return `<div class="sec">${r.sec}</div>`;
     const button = `<button type="button" class="drow" data-i="${i}"${r.disabled ? ' disabled' : ''}><span class="nm">${r.n}</span>
         <span class="tag">${r.tag}</span><span class="amt">${r.amt}</span></button>`;
     return r.related ? `<div class="paired-actions">${button}<button type="button" class="related-action" data-i="${i}">${escapeHtml(r.related.label)}</button></div>` : button;
-  }).join('');
+  };
+  list.innerHTML = rows.map(renderRow).join('');
+  for (const group of list.querySelectorAll('.action-group')) {
+    group.querySelector('summary').addEventListener('click', () => {
+      if (group.open) expandedGroups.delete(group.dataset.actionGroup);
+      else expandedGroups.add(group.dataset.actionGroup);
+    });
+  }
   list.querySelectorAll('button[data-i]').forEach(el => {
     el.addEventListener('click', () => {
       if (el.disabled || !list.contains(el) || !$('#sheet').classList.contains('on')) return;
       if (!hasCurrentSaveEpoch()) return;
       if (patient && !isCurrentPatient(patient)) return;
-      const row = rows[+el.dataset.i];
+      const row = items[+el.dataset.i];
       if (el.classList.contains('related-action')) row.related.run();
       else row.run?.();
     });
@@ -555,6 +566,9 @@ function openSheet(title, sub, rows, patient) {
   $('#sheet').classList.add('on');
   $('#mask').classList.add('on');
   if (focus?.dataset.i) list.querySelector(`button.${focus.className.split(' ')[0]}[data-i="${focus.dataset.i}"]`)?.focus({ preventScroll: true });
+  if (focus?.matches('.action-group > summary')) {
+    list.querySelector(`[data-action-group="${focus.parentElement.dataset.actionGroup}"] > summary`)?.focus({ preventScroll: true });
+  }
   list.scrollTop = position;
 }
 let returnToLobby = false;
@@ -1791,80 +1805,88 @@ function openThrombectomy(patient) {
   $('#sheetTitle').dataset.canRequest = String(procedure.canRequest(patient));
 }
 
+const ACTION_GROUPS = [
+  ['resuscitation', '复苏与心律', ['cpr', 'defib', 'cardioversion', 'pace', 'valsalva', 'pericardio', 'pericardialDrain']],
+  ['respiratory', '气道与呼吸', ['intubate', 'oxygen', 'oxygen_off', 'extubate', 'needle', 'chestTube']],
+  ['trauma', '创伤与止血', ['tourniquet', 'spinal_motion_restriction', 'surgery', 'trauma_hemostasis', 'endoscopy']],
+  ['procedures', '手术与介入', ['advanced_care', 'pci', 'craniotomy', 'delivery']],
+  ['support', '床旁支持', ['vascular_access', 'temperature', 'catheter', 'pause_admission_medication', 'hyponatremia_care']],
+  ['blood', '血液净化与中毒', ['dialysis', 'hemoperfusion', 'lavage']],
+];
+const expandedActionGroups = new WeakMap();
+
 function openActionSheet(patient) {
   if (!isCurrentPatient(patient)) return;
-  openSheet('操作', patient.patient.name + ' · 急救与介入', actionRows(patient), patient);
+  if (!expandedActionGroups.has(patient)) expandedActionGroups.set(patient, new Set(['resuscitation']));
+  openSheet('操作', patient.patient.name + ' · 急救与介入', actionRows(patient), patient, expandedActionGroups.get(patient));
   Object.assign($('#sheetTitle').dataset, { view: 'operations', tpeActive: String(!!patient.advancedCare?.tpe?.active) });
-}
-
-function cardiacDestination(patient) {
-  if (patient.vtTerminatedAt != null) return '心脏监护';
-  if (patient.cardiologyHandoffAt != null || (patient.rhythm === 'complete_block' && patient.paced)) return '心内科';
-  return '';
 }
 
 function actionRows(patient) {
   const ed = isEDIntake(patient);
   const canRequestObstetrics = ed ? patient.patient.sex === '女' : patient.tags.includes('preeclampsia');
-  const actions = Object.entries(E.ACTIONS).filter(([id]) => !['aortic_replacement', 'tevar', 'check_pulse'].includes(id) &&
-    (id !== 'delivery' || canRequestObstetrics) && (id !== 'cardiology_handoff' || cardiacDestination(patient))).map(([id, a]) => {
-    if (id === 'cardiology_handoff') return {
-      n: cardiacDestination(patient) === '心内科' ? '心内科接管' : '转入心脏监护',
-      tag: patient.cardiologyHandoffAt != null ? '已交接' : '复查并留观后交接', amt: '评估', run: () => performAction(id, a),
-    };
-    if (ed && id === 'delivery') return {
-      n: '产科会诊', tag: '', amt: '评估', run: () => {
-        const weeks = E.knownResults(patient).gestationalWeeks?.value;
-        if (patient.deliveryStartedAt != null || patient.delivered || (weeks >= 28 && patient.tags.includes('preeclampsia'))) {
-          reviewDelivery(patient);
-        } else {
-          openDetail('产科会诊', patient.patient.name, [['资料', '请结合妊娠病史、床旁情况和盆腔超声评估分娩指征。']], '');
-        }
-      },
-    };
-    if (id === 'delivery') return {
-      n: S.delivered || S.deliveryStartedAt != null ? '查看产科进程' : a.name,
-      tag: deliveryStatus(S), amt: '查看', run: () => reviewDelivery(S),
-    };
-    if (id === 'craniotomy') {
-      const indication = E.craniotomyAssessment(patient);
-      return { n: a.name, tag: indication.ok ? '已具备手术依据' : indication.reason,
-        amt: money(a.cost), run: () => performAction(id, a) };
-    }
-    if (id === 'dialysis' && patient.dialysisUntil > patient.t) return {
-      n: a.name, tag: '进行中 · 预计 ' + caseTime(patient.dialysisUntil) + ' 结束', amt: '查看',
-      run: () => performAction(id, a),
-    };
-    if (id === 'dialysis') {
-      const reason = E.dialysisStartBlocker(patient);
-      if (reason) return { n: a.name, tag: escapeHtml(reason), amt: '—', disabled: true };
-    }
-    if (id === 'intubate' && patient.vent) {
-      const settings = E.ventilatorSettings(patient);
-      return { n: '呼吸机设置',
-        tag: `${settings.rate} 次/分 · ${settings.flow} L/min · FiO₂ ${Math.round(settings.fio2 * 100)}%`,
-        amt: '调节', run: () => openRespiratorySettings(patient) };
-    }
-    if (id === 'intubate' || id === 'chestTube') return {
-      n: a.name, tag: '', amt: money(a.cost), run: () => performAction(id, a),
-      related: { label: id === 'intubate' ? '氯胺酮诱导' : '氯胺酮镇静镇痛', run: () => {
-      const back = () => openActionSheet(patient);
-        openGiveConfig(window.SUBSTANCES.byId('ketamine'), patient, back, { backLabel: '返回操作', returnAfterApply: true });
-      } },
-    };
-    if (id === 'oxygen' && !patient.vent) return { n: '调节氧疗供氧流量',
-      tag: `${E.oxygenSettings(patient).flow} L/min`, amt: '调节', run: () => openRespiratorySettings(patient),
-      related: { label: a.name, run: () => performAction(id, a) } };
-    const name = id === 'oxygen_off' && S.vent ? '将呼吸机 FiO₂ 调至 21%' :
-      id === 'oxygen' && S.vent ? '将呼吸机 FiO₂ 调至 100%' : a.name;
-    return { n: name, tag: a.scope || '', amt: a.cost ? '¥' + a.cost : '—', run: () => performAction(id, a) };
+  const actions = new Map(Object.entries(E.ACTIONS)
+    .filter(([id]) => !['aortic_replacement', 'tevar'].includes(id) && (id !== 'delivery' || canRequestObstetrics))
+    .map(([id, action]) => [id, actionRow(patient, id, action)]));
+  actions.set('vascular_access', { n: '血管通路', tag: accessSummaryTag(patient), amt: '查看', run: () => openRoutineAccess(patient) });
+  actions.set('advanced_care', { n: '高级设备与介入', tag: '中心静脉置管 · 生命支持 · 血浆置换 · 亚低温 · 血管手术', amt: '查看', run: () => openAdvancedCare(patient) });
+  actions.set('temperature', { n: '体温处置', tag: '高热 / 热射病物理降温 · 被动保暖', amt: '查看', run: () => openTemperatureSheet(patient) });
+  const groups = ACTION_GROUPS.map(([group, label, ids]) => {
+    const rows = ids.map(id => actions.get(id)).filter(Boolean);
+    for (const id of ids) actions.delete(id);
+    return { group, label, rows };
   });
-  return [{ n: E.ACTIONS.check_pulse.name, tag: E.ACTIONS.check_pulse.scope || '', amt: '查体',
-      run: () => performAction('check_pulse', E.ACTIONS.check_pulse) },
-    { n: '血管通路', tag: accessSummaryTag(patient), amt: '查看',
-      run: () => openRoutineAccess(patient) },
-    { n: '高级设备与介入', tag: '中心静脉置管 · 生命支持 · 血浆置换 · 亚低温 · 血管手术', amt: '查看', run: () => openAdvancedCare(patient) },
-    { n: '体温处置', tag: '高热 / 热射病物理降温 · 被动保暖', amt: '查看', run: () => openTemperatureSheet(patient) }, ...actions];
+  if (actions.size) groups.push({ group: 'other', label: '其他处置', rows: [...actions.values()] });
+  return groups;
+}
+
+function actionRow(patient, id, a) {
+  if (id === 'delivery' && isEDIntake(patient)) return {
+    n: '产科会诊', tag: '', amt: '评估', run: () => {
+      const weeks = E.knownResults(patient).gestationalWeeks?.value;
+      if (patient.deliveryStartedAt != null || patient.delivered || (weeks >= 28 && patient.tags.includes('preeclampsia'))) {
+        reviewDelivery(patient);
+      } else {
+        openDetail('产科会诊', patient.patient.name, [['资料', '请结合妊娠病史、床旁情况和盆腔超声评估分娩指征。']], '');
+      }
+    },
+  };
+  if (id === 'delivery') return {
+    n: patient.delivered || patient.deliveryStartedAt != null ? '查看产科进程' : a.name,
+    tag: deliveryStatus(patient), amt: '查看', run: () => reviewDelivery(patient),
+  };
+  if (id === 'craniotomy') {
+    const indication = E.craniotomyAssessment(patient);
+    return { n: a.name, tag: indication.ok ? '已具备手术依据' : indication.reason,
+      amt: money(a.cost), run: () => performAction(id, a) };
+  }
+  if (id === 'dialysis' && patient.dialysisUntil > patient.t) return {
+    n: a.name, tag: '进行中 · 预计 ' + caseTime(patient.dialysisUntil) + ' 结束', amt: '查看',
+    run: () => performAction(id, a),
+  };
+  if (id === 'dialysis') {
+    const reason = E.dialysisStartBlocker(patient);
+    if (reason) return { n: a.name, tag: escapeHtml(reason), amt: '—', disabled: true };
+  }
+  if (id === 'intubate' && patient.vent) {
+    const settings = E.ventilatorSettings(patient);
+    return { n: '呼吸机设置',
+      tag: `${settings.rate} 次/分 · ${settings.flow} L/min · FiO₂ ${Math.round(settings.fio2 * 100)}%`,
+      amt: '调节', run: () => openRespiratorySettings(patient) };
+  }
+  if (id === 'intubate' || id === 'chestTube') return {
+    n: a.name, tag: '', amt: money(a.cost), run: () => performAction(id, a),
+    related: { label: id === 'intubate' ? '氯胺酮诱导' : '氯胺酮镇静镇痛', run: () => {
+      const back = () => openActionSheet(patient);
+      openGiveConfig(window.SUBSTANCES.byId('ketamine'), patient, back, { backLabel: '返回操作', returnAfterApply: true });
+    } },
+  };
+  if (id === 'oxygen' && !patient.vent) return { n: '调节氧疗供氧流量',
+    tag: `${E.oxygenSettings(patient).flow} L/min`, amt: '调节', run: () => openRespiratorySettings(patient),
+    related: { label: a.name, run: () => performAction(id, a) } };
+  const name = id === 'oxygen_off' && patient.vent ? '将呼吸机 FiO₂ 调至 21%' :
+    id === 'oxygen' && patient.vent ? '将呼吸机 FiO₂ 调至 100%' : a.name;
+  return { n: name, tag: a.scope || '', amt: a.cost ? '¥' + a.cost : '—', run: () => performAction(id, a) };
 }
 
 function performAction(id, a) {
@@ -1886,7 +1908,7 @@ function performAction(id, a) {
   const judged = judge(result[2] === 'good' && !result[6] ? assessment : null, result, patient);
   if (ed) {
     const visibleResult = ['defib', 'cpr', 'oxygen', 'oxygen_off', 'intubate', 'extubate', 'pace', 'catheter', 'craniotomy', 'dialysis',
-      'check_pulse', 'valsalva', 'cardioversion', 'cardiology_handoff'].includes(id) || (id === 'pci' && hasCoronaryEcgEvidence(patient));
+      'valsalva', 'cardioversion'].includes(id) || (id === 'pci' && hasCoronaryEcgEvidence(patient));
     const documented = result[4] && E.getReport(patient, result[4])?.kind === 'procedure';
     const message = visibleResult || documented || result[2] === 'good' ? result[1] : `${a.name} · 处置回执请结合床旁情况复评`;
     result[5] = message; // 保留首诊当时实际展示的处置回执。
@@ -2013,9 +2035,8 @@ function dischargeMenuRows(patient, assessment) {
       ], patient);
     } },
   ];
-  const destination = cardiacDestination(patient);
-  const readyLabel = destination ? '结束急诊留观' : '办理出院';
-  const assessLabel = destination ? `转入${destination}评估` : '出院评估';
+  const readyLabel = '办理出院';
+  const assessLabel = '出院评估';
   if (realismRules.signedDischarge) {
     return [{ n: readyLabel, tag: '', amt: '签字', run: () => confirmSignedDischarge(patient) }];
   }
@@ -2025,7 +2046,7 @@ function dischargeMenuRows(patient, assessment) {
       if (!isCurrentPatient(patient) || !hasCurrentWard()) return;
       const current = E.dischargeCheck(patient);
       if (assessment.ok && current.ok) {
-        E.endCase(patient, 'discharge', destination ? `已接管，转入${destination}` : '达到出院标准');
+        E.endCase(patient, 'discharge', '达到出院标准');
         settleBeds();
         return;
       }
@@ -2066,10 +2087,9 @@ function dischargeMenuRows(patient, assessment) {
 }
 
 function confirmSignedDischarge(patient) {
-  const handoff = cardiacDestination(patient);
-  openSheet(handoff ? '是否签字结束急诊留观？' : '是否签字出院？', patient.patient.name, [
+  openSheet('是否签字出院？', patient.patient.name, [
     { n: '取消', tag: '', amt: '', run: openBedsideMenu },
-    { n: handoff ? '确认签字结束急诊留观' : '确认签字出院', tag: '', amt: '', run: () => {
+    { n: '确认签字出院', tag: '', amt: '', run: () => {
       if (!hasCurrentWard() || !realismRules.signedDischarge) return;
       if (E.signDischarge(patient)) settleBeds();
     } },
@@ -2078,10 +2098,9 @@ function confirmSignedDischarge(patient) {
 
 function refreshDischargeAssessment(patient, assessment) {
   const emergencyStatus = $('#edDischargeStatus');
-  const destination = cardiacDestination(patient);
-  const eligible = destination ? `已具备转入${destination}条件，可返回菜单结束急诊留观。` : '已达到出院标准，可返回菜单办理出院。';
+  const eligible = '已达到出院标准，可返回菜单办理出院。';
   if (emergencyStatus) {
-    const message = assessment.ok ? eligible : destination ? '请结合床旁查体和心电图复评，完成留观和心内科接管。' :
+    const message = assessment.ok ? eligible :
       '暂未达到出院标准，请结合床旁查体和已回报的检查复评。';
     if (message !== emergencyStatus.textContent) emergencyStatus.textContent = message;
     return;
@@ -2799,7 +2818,7 @@ function checkCrucial() {
     lastCrit = key;
     if (s.rhythm === 'vf') { resetSpeed(); toast('室颤！立即除颤', true); }
     else if (s.rhythm === 'asystole') { resetSpeed(); toast('心静止', true); }
-    else if (s.rhythm === 'pulseless_vt') { resetSpeed(); toast('室速伴循环恶化，立即检查中央动脉搏动', true); }
+    else if (s.rhythm === 'pulseless_vt') { resetSpeed(); toast('室速伴循环恶化，请在「检查 → 床旁查体」立即检查中央脉搏', true); }
   }
 }
 function resetSpeed() {
@@ -3195,7 +3214,7 @@ function openStats() {
   try { ach = JSON.parse(localStorage.getItem('life.ach') || '[]') || []; } catch (e) {}
 
   const total = recs.length;
-  const cured = recs.filter(r => r.结局 === '出院').length;
+  const cured = recs.filter(caseSucceeded).length;
   const died = recs.filter(r => r.结局 === '死亡').length;
   const rate = total ? Math.round(cured / total * 100) : 0;
   const avg = k => {
@@ -3226,10 +3245,6 @@ function openStats() {
     '<td style="padding:6px 4px;text-align:right;font-weight:600">' + v + '</td></tr>';
   html += row('总局数', total);
   html += row('出院', cured);
-  for (const destination of ['转入心内科', '转入心脏监护']) {
-    const transferred = recs.filter(r => r.结局 === destination).length;
-    if (transferred) html += row(destination, transferred);
-  }
   html += row('出院判定失败', recs.filter(r => r.结局 === '出院判定失败').length);
   html += row('死亡', died);
   html += row('出院率', rate + '%');
@@ -3384,7 +3399,7 @@ function recordDiagnosis(st, dx, suffix = '', outcome) {
 function caseOutcomeLabel(st) {
   if (st.cas.exploration) return st.running ? '探索中' : '探索结束';
   if (st.dischargeOutcome?.status === 'failed') return '出院判定失败';
-  if (st.discharged) return st.cardiologyHandoffAt != null ? `转入${cardiacDestination(st)}` : '出院';
+  if (st.discharged) return '出院';
   return st.death ? '死亡' : '进行中';
 }
 
@@ -3527,7 +3542,7 @@ function archivedCaseRetry(record) {
   if (!outcome || !record.会诊码) return null;
   const share = window.SHARE;
   const parsed = share?.parse(record.会诊码);
-  if (!parsed?.ok || parsed.data.o !== outcome) return null;
+  if (!parsed?.ok || (parsed.data.v === 1 && parsed.data.o !== outcome)) return null;
   const data = parsed.data;
   const difficulty = record.设置?.intakeDifficulty ?? data.d;
   const patient = data.p;
@@ -3625,13 +3640,14 @@ function openCaseRecord(r, retryCase = archivedCaseRetry(r)) {
 }
 
 function appendCaseShare(container, code) {
-  if (!code) return;
+  const admissionCode = window.SHARE?.shorten(code);
+  if (!admissionCode) return;
   const section = document.createElement('details');
   section.className = 'case-share';
-  section.innerHTML = '<summary>分享本例</summary><p>复制分享码后，对方可在「会诊」中查看结局，或从入院时重新接诊。</p>' +
+  section.innerHTML = '<summary>分享本例</summary><p>对方可在「会诊」中粘贴分享码，从入院时重新接诊。</p>' +
     '<textarea readonly aria-label="本例分享码" rows="2" spellcheck="false"></textarea><button type="button" class="pill">复制分享码</button>';
   const output = section.querySelector('textarea');
-  output.value = code;
+  output.value = admissionCode;
   section.querySelector('button').addEventListener('click', () => copyConsultCode(output));
   if (container.classList.contains('case-review-body')) container.prepend(section);
   else container.appendChild(section);
@@ -3832,12 +3848,12 @@ function buildFeedbackText() {
       return '  ' + g.n + ' ' + g.d + (g.unit || '');
     });
     if (given.length) lines.push('最近用药：\n' + given.join('\n'));
-    /* 会诊码：作者拿到可以原样复现这一例 */
+    /* 会诊码用于重建接诊状态。 */
     try {
       if (window.SHARE && window.SHARE.make) {
         const code = window.SHARE.make(S);
         if (code) {
-          lines.push('会诊码（可复现本例）：');
+          lines.push('会诊码（可重建接诊状态）：');
           lines.push(code);
         }
       }
@@ -3905,7 +3921,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.59.7';
+const APP_VERSION = '1.59.8';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -4219,9 +4235,7 @@ function openConsult() {
   list.innerHTML =
     '<div class="sec">我要分享这一例</div>' +
     '<div style="padding:0 12px 12px">' +
-      '<div style="font-size:12px;color:var(--ink-3);margin-bottom:8px">' +
-        (isEDIntake(patient) ? '对方可用会诊码重建本例，从首诊开始。' :
-          '会诊码包含病例来源、病人身份、处置与结局。对方粘贴后可预览，也可以接手重来。') + '</div>' +
+      '<div style="font-size:12px;color:var(--ink-3);margin-bottom:8px">对方可用会诊码查看患者身份和病例难度，从入院时重新接诊。</div>' +
       '<textarea id="cShareOut" readonly style="width:100%;height:88px;padding:10px;border-radius:10px;border:1px solid var(--line);font:12px/1.5 monospace;color:var(--ink);background:var(--subtle);resize:none"></textarea>' +
       '<div style="display:flex;gap:8px;margin-top:8px">' +
         '<button id="cMake" class="pill" style="flex:1;padding:10px;cursor:pointer"' + (patient ? '' : ' disabled') + '>生成本例会诊码</button>' +
@@ -4230,7 +4244,7 @@ function openConsult() {
     '</div>' +
     '<div class="sec">我要接手别人的病例</div>' +
     '<div style="padding:0 12px 16px">' +
-      '<textarea id="cIn" placeholder="粘贴对方发来的会诊码（HX1- 开头）" style="width:100%;height:88px;padding:10px;border-radius:10px;border:1px solid var(--line);font:12px/1.5 monospace;color:var(--ink);background:var(--subtle);resize:none"></textarea>' +
+      '<textarea id="cIn" placeholder="粘贴会诊码（HX2- 或 HX1- 开头）" style="width:100%;height:88px;padding:10px;border-radius:10px;border:1px solid var(--line);font:12px/1.5 monospace;color:var(--ink);background:var(--subtle);resize:none"></textarea>' +
       '<div style="display:flex;gap:8px;margin-top:8px">' +
         '<button id="cParse" class="pill" style="flex:1;padding:10px;cursor:pointer">解析并查看</button>' +
       '</div>' +
@@ -4258,30 +4272,12 @@ function openConsult() {
       pv.innerHTML = '<div style="color:var(--red);font-size:12.5px">会诊病例难度无效</div>';
       return;
     }
-    const ed = isEDIntake({ diff: difficulty });
     const p = d.p || {};
-    const acts = (ed ? [] : d.a || []).map(([kind, , id, dose, infusion]) => {
-      if (kind === 'd' && ['start', 'adjust', 'pause', 'resume', 'stop'].includes(infusion?.pumpAction)) {
-        const name = window.SUBSTANCES?.byId(id)?.n || id;
-        return E.pumpOrder(name, infusion.pumpAction, dose, infusion.unit);
-      }
-      if (kind === 'd' && Number.isFinite(infusion?.minutes) && infusion.minutes > 0) {
-        const name = window.SUBSTANCES?.byId(id)?.n || id;
-        return `开始${infusion.route || '泵入'} ${name}（${E.infusionDetails(dose, infusion.unit, infusion.minutes)}）`;
-      }
-      return (kind === 'd' ? '给药 ' : '操作 ') + id + (dose ? ' ' + dose : '');
-    });
-    const outcome = d.o === 'death' ? ('死亡' + (d.r ? '（' + d.r + '）' : ''))
-      : d.o === 'failed' ? ('出院判定失败' + (d.r ? '（' + d.r + '）' : '')) : d.o === 'discharge' ? (d.penalized ? '扣分出院' : '出院')
-      : d.o === 'explored' ? '探索结束' : '未结束';
-    const outcomeLine = '<div>结局：' + escapeHtml(outcome) + ' · 用时 ' + escapeHtml(d.t) + ' 分钟' +
-      (Number.isFinite(d.sc) ? ' · 评分 ' + escapeHtml(d.sc) : '') + '</div>';
     pv.innerHTML =
       '<div style="font-size:13px;line-height:1.7">' +
       '<div><b>会诊病例</b></div>' +
       '<div style="color:var(--ink-3)">病人：' + escapeHtml(p.n || '—') + ' · ' + escapeHtml(p.x) + ' · ' + escapeHtml(p.a) + ' 岁 · ' + escapeHtml(p.w) + ' kg</div>' +
-      (ed ? `<div style="color:var(--ink-3)">第 ${difficulty} 级 · ${CASE_DIFFICULTIES[difficulty - 1][0]}</div>` + (d.o === 'open' ? '' : outcomeLine) : outcomeLine +
-        '<div style="margin-top:6px;color:var(--ink-2)">处置 ' + acts.length + ' 条：' + escapeHtml(acts.slice(0, 6).join('；') || '无') + (acts.length > 6 ? ' …' : '') + '</div>') +
+      `<div style="color:var(--ink-3)">第 ${difficulty} 级 · ${CASE_DIFFICULTIES[difficulty - 1][0]}</div>` +
       '</div>' +
       '<button id="cTake" class="pill" style="margin-top:10px;padding:10px 16px;cursor:pointer;background:var(--accent-soft);color:var(--accent);font-weight:700">接手这一例</button>';
     const take = pv.querySelector('#cTake');
@@ -4969,6 +4965,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.59.8', notes: ['会诊码只分享病例开局，长时间治疗后也可用短码从头接诊。', '操作按用途折叠，中央脉搏移到检查中的床旁查体。', '心律病例稳定后可直接出院。临时起搏需有适应证，已起搏的患者按生命体征评估。'] },
   { v: '1.59.7', notes: ['第 6 级「急诊首诊」保留自主取证和操作失败，使用常规急诊病例。', '新增第 7 级「专科首诊」，承接原第 6 级的专科与稀有病例及病程强度。旧床位和会诊码仍可继续。'] },
   { v: '1.59.6', notes: ['高级设备新增治疗性血浆置换，重症肝衰可经中心静脉通路启动，按疗程收费。', '修正肝衰先改善后突然恶化的病程。乳果糖缓解脑病，供体凝血因子的暂时作用会标在报告上。', '普通血透按碱缺口补碱，避免连续透析时碳酸氢根持续升高。'] },
   { v: '1.59.5', notes: ['阿莫西林、哌拉西林他唑巴坦的用药卡可开青霉素皮试。观察进度与报告按床位保存。'] },

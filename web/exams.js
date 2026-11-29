@@ -393,10 +393,11 @@ function targetedSample(S, type, sample, E) {
       const fibrinogen = S.fibrinogen ?? 2.6;
       const antiXa = E.heparinActivity(S) * 1.4;
       sample.coag = rounded(E.coagulation(S), 2);
-      sample.inr = rounded(1 + 4.8 * (root.SUBSTANCES?.warfarinEffect(S) || 0) + 2 * (S.hepatotox || 0), 2);
+      const uncorrectedInjury = Math.max(0, (S.hepatotox || 0) - (S.plasmaFactorSupport || 0) / 0.78);
+      sample.inr = rounded(1 + 4.8 * (root.SUBSTANCES?.warfarinEffect(S) || 0) + 2 * uncorrectedInjury, 2);
       sample.thrombinTime = rounded(17 + 81 * (S.dabigatranLoad || 0) + 9 * Math.max(0, 1.7 - fibrinogen), 1);
       sample.fibrinogen = rounded(fibrinogen, 2);
-      sample.aptt = rounded(29 + 64 * antiXa + 18 * (S.hepatotox || 0) + 10 * (S.dabigatranLoad || 0), 1);
+      sample.aptt = rounded(29 + 64 * antiXa + 18 * uncorrectedInjury + 10 * (S.dabigatranLoad || 0), 1);
       sample.heparinAntiXa = rounded(antiXa, 2);
       const rows = labRows(type, sample);
       const pump = S.pumps?.heparin;
@@ -406,7 +407,8 @@ function targetedSample(S, type, sample, E) {
     }
     case 'liver':
       sample.coag = rounded(E.coagulation(S), 2);
-      return [...labRows(type, sample), row('结果说明', '肝损伤指数升高提示损伤加重，凝血功能指数下降提示凝血异常加重。为便于复查，保留模拟指数。')];
+      return [...labRows(type, sample), ...(S.plasmaFactorSupport >= 0.005
+        ? [row('输浆影响', '本次凝血读数含输入的凝血因子，请结合肝损伤趋势复评。')] : [])];
     case 'digoxin_level':
       sample.digoxinLevel = rounded(6.1 * (S.digoxinLoad || 0), 2);
       return [...labRows(type, sample), row('检测范围', '结果为模拟游离浓度。Fab 治疗后的总地高辛可能受结合物影响。')];

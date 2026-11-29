@@ -351,11 +351,37 @@ for (const S of [bed('bleed'), E.create('bleed')]) {
   const before = finish(S, 'liver');
   assert.match(reportText(E.examine(S, 'skin')), /巩膜与皮肤黄染/);
   assert.match(reportText(finish(S, 'apap')), /未记录暴露/);
-  E.give(S, 'lactulose', 30, '口服');
-  advance(S, 20);
+  E.give(S, 'entecavir');
+  advance(S, 180);
   const after = finish(S, 'liver');
   assert.ok(after.values.hepato < before.values.hepato);
   assert.ok(after.values.coag > before.values.coag);
+}
+
+// Identical HBV physiology separates symptomatic treatment, antiviral activity and donor factors.
+{
+  const run = drug => {
+    const S = bed('liverFailure');
+    if (drug) E.give(S, drug);
+    advance(S, 60);
+    return S;
+  };
+  const control = run(), lactulose = run('lactulose'), nac = run('nacetylcysteine');
+  assert.equal(lactulose.hepatotox, control.hepatotox);
+  assert.equal(lactulose.coag, control.coag);
+  assert.ok(lactulose.gcs > control.gcs);
+  assert.equal(nac.hepatotox, control.hepatotox);
+  assert.ok(run('entecavir').hepatotox < control.hepatotox);
+
+  const plasma = run('ffp');
+  assert.ok(plasma.plasmaFactorSupport > 0);
+  E.orderTest(plasma, 'liver');
+  const recordedSupport = plasma.plasmaFactorSupport;
+  const restored = restore(plasma);
+  advance(restored, 31);
+  E.pollTests(restored);
+  assert.ok(reportText(E.reports(restored, 'liver').at(-1)).includes('输浆影响'));
+  assert.ok(restored.plasmaFactorSupport < recordedSupport);
 }
 
 /* 急诊模式仍可复核和出院使用同一计算的血管收缩驱动。 */

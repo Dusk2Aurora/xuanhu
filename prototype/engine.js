@@ -962,6 +962,10 @@ function restorePatient(S, saved = S) {
   ADVANCED.restore(S);
   restoreVascularAccess(S, saved.vascularAccess);
   if (S.traits && root.TRAITS) root.TRAITS.restore(S);
+  // Keep the original clock/dose of pre-update orders; retire the former generic infection effect.
+  for (const order of S.pk || []) {
+    if (order.id === 'entecavir' && order.eff?.infection < 0) order.eff = { ...order.eff, infection: 0 };
+  }
   /* 旧版高渗病例保存的 0.05 是增量。以重建病例的总肝糖输出为下限。 */
   if (S.tags?.includes('hhs')) S.glucoseIn = Math.max(S.glucoseIn || 0, S.cas?.init?.glucoseIn || 0);
   /* 旧版把肝损峰值和抽搐病程写进乳酸生成量。恢复病例基线，保留已积累的乳酸。 */
@@ -1830,7 +1834,7 @@ function coagulation(S) {
   }
   const interaction = aspirin > 0 ? root.SUBSTANCES?.INTERACTIONS.find(isHeparinAspirinInteraction)?.eff.coag ?? 0 : 0;
   const heparinEffect = -0.35 * pumpEffectScale(heparin) + interaction * Math.min(1, aspirin, heparin);
-  return clamp((S.coag ?? 1) + heparinEffect + thrombolysis, 0.05, 2);
+  return clamp((S.coag ?? 1) + (S.plasmaFactorSupport || 0) + heparinEffect + thrombolysis, 0.05, 2);
 }
 
 function restoreCoagulation(S, saved) {
@@ -2490,6 +2494,8 @@ function advancePhysiology(S, dtSec) {
   const thyroidDepression = clamp(S.myxedemaSeverity || 0, 0, 1);
   const previousTime = S.t;
   S.t += dtSec;
+  // Donor factors affect observed clotting while present, separately from endogenous synthesis.
+  if (S.plasmaFactorSupport > 0) S.plasmaFactorSupport *= Math.exp(-Math.LN2 * dtMin / 240);
   // 同一段合用只提示一次；任一药结束后允许下次合用重新提示。
   for (const pair of Object.keys(S._ix || {})) {
     if (!pair.split('|').every(name => hasInteractionExposure(S, name))) delete S._ix[pair];
@@ -2606,7 +2612,10 @@ function advancePhysiology(S, dtSec) {
           const continuousEffect = key === 'seizure' || (p.doseEffectsOnDelivery && key === 'infection') ||
             root.SUBSTANCES?.isRescueInfusionEffect?.(key);
           const fraction = p.doseEffectsOnDelivery && DELIVERY_EFFECTS.has(key) ? delivered : continuousEffect ? supplied : released;
-          applyDelta(S, key, p.eff[key] * p.scale * fraction);
+          const delta = p.eff[key] * p.scale * fraction;
+          if (key === 'coag' && (p.id === 'ffp' || p.id === 'c_plasma')) {
+            S.plasmaFactorSupport = Math.min(1, (S.plasmaFactorSupport || 0) + delta);
+          } else applyDelta(S, key, delta);
         }
       }
       concOf[p.n] = Math.max(concOf[p.n] || 0, p.scale * active);
@@ -3135,17 +3144,18 @@ function advancePhysiology(S, dtSec) {
      （β-羟丁酸是"潜在碳酸氢盐"）——替代原来"补碱之外没有任何回收途径"的写法 */
   const ketoRecover = 0.060 * clamp(insEff - 0.6, 0, 1.6);
   const bicarbonateBaseline = 24 + chronicRespiratoryBicarbonate(S);
+  const dialysisBicarbonateDeficit = Math.max(0, 24 - S.hco3);
   const hco3Gen = clamp(0.004 * (bicarbonateBaseline - S.hco3) / 8 + 0.004, 0.0015, 0.020)
                 * clamp(gfrNow / 110, 0.12, 1.1)
-                + 0.05 * (dialysisMinutes / dtMin)
-                + (crrtActive ? 0.018 * Math.max(0, 24 - S.hco3) : 0)
+                + (crrtActive ? 0.018 * dialysisBicarbonateDeficit : 0)
                 + ketoRecover
                 + (S.hco3Boost || 0);
   const hco3Cons = 0.004
                  + 0.0022 * Math.max(0, S.lac - 1.2)
                  + 0.10 * ketone
                  + 0.004 * (S.hepatotox || 0);
-  S.hco3 = clamp(S.hco3 + (hco3Gen - hco3Cons) * dtMin, 1, 40);
+  const dialysisBuffer = Math.min(0.05 * dialysisMinutes, dialysisBicarbonateDeficit);
+  S.hco3 = clamp(S.hco3 + (hco3Gen - hco3Cons) * dtMin + dialysisBuffer, 1, 40);
   S.ph = computePh(S);
 
   /* ---------- 16. 意识 ---------- */
@@ -3161,7 +3171,8 @@ function advancePhysiology(S, dtSec) {
       - clamp(((S.icp || 0) - 0.30) * 12, 0, 12)        // 颅压升高对意识的影响
       - clamp((S.seizure || 0) * 9, 0, 8)   // 抽搐发作时意识下降
       - clamp((S.tca || 0) * 7, 0, 6)       // 三环类：抗胆碱能 + 中枢抑制
-      - clamp(((S.hepatotox || 0) - 0.45) * 14, 0, 8)
+      - clamp(((S.hepatotox || 0) - 0.45) * 14, 0, 8) *
+        (1 - (S.tags?.includes('liver') ? 0.30 * drugActivity(S, 'lactulose') : 0))
       - clamp((S.temp - 40) * 4, 0, 6)
       - (S.hco3 < 10 ? 2 : 0)), 3, 15);
   if (S.odsDamage) S.gcs = Math.min(S.gcs, 8);

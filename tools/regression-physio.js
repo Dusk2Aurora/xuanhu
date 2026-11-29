@@ -77,8 +77,10 @@ for (const recovering of [false, true]) {
   for (const modules of [['warfarinBleed', 'liverFailure'], ['liverFailure', 'warfarinBleed']]) {
     const S = E.create(G.generateVersion(4, 43, 8, modules));
     S.coag = 0.14;
-    if (recovering) assert.ok(E.give(S, 'lactulose'));
     E.tick(S, 10);
+    S.map = recovering ? 75 : 40;
+    S.spo2 = 97;
+    S.hbvInjuryDrive = recovering ? 0.2 : 1;
     const before = S.coag, injury = S.hepatotox, load = S.warfarinLoad;
     G.step(S, 10, E);
     const repaired = Math.max(0, injury - S.hepatotox);
@@ -1595,6 +1597,7 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
     const bed = E.create(G.generate(3, 101, cases));
     E.give(bed, 'nacl', 1000);
     E.give(bed, 'lactulose', 30);
+    E.give(bed, 'entecavir');
     E.setEnv(bed, 'cooling', true);
     while (bed.running && bed.t < 6 * 3600) {
       if (bed.glu < 4 && !bed.pk.some(order => order.id === 'dextrose10')) E.give(bed, 'dextrose10', 500);

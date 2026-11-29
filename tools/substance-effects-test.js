@@ -51,7 +51,8 @@ for (const [mode, fixture] of fixtures) {
   const [redCells, controlRedCells] = compare(fixture, 'c_rbc', 100);
   const [plasma, controlPlasma] = compare(fixture, 'c_plasma', 100);
   assert.ok(redCells.hb > controlRedCells.hb + 3, `${mode} 红细胞应提高血红蛋白`);
-  assert.ok(plasma.coag > controlPlasma.coag + 0.07, `${mode} 血浆应补充凝血能力`);
+  assert.ok(E.coagulation(plasma) > E.coagulation(controlPlasma) + 0.07, `${mode} 血浆应补充凝血能力`);
+  assert.equal(plasma.coag, controlPlasma.coag, '输入的凝血因子不计入内源合成');
   assert.ok(redCells.vol > controlRedCells.vol && plasma.vol > controlPlasma.vol,
     `${mode} 输注应增加体液`);
 }

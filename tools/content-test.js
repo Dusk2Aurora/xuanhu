@@ -318,6 +318,7 @@ const TREAT = {
     if (S.rr < 10) E.ACTIONS.oxygen.apply(S);
   },
   liverFailure(S) {
+    if (!S.given.some(order => order.id === 'entecavir')) E.give(S, 'entecavir');
     if (!S._lac) { S._lac = 1; E.give(S, 'lactulose', 30); }
     /* 血浆限量：无限输注会把血钠稀释成脑水肿 */
     S._ffpN = S._ffpN || 0;
@@ -754,7 +755,7 @@ function checkCombinedDischarge() {
   };
 
   const pancreatic = E.create(G.generate(3, 101, ['pancreatitis', 'liverFailure']));
-  runCare(pancreatic, 3 * 3600);
+  runCare(pancreatic, 6 * 3600);  // Allow time for HBV suppression alongside pancreatitis care.
   assert.ok(pancreatic.lactProd < 0.07, '补液恢复灌注后胰腺炎的乳酸驱动回落');
 
   const chronic = G.generateVersion(3, 547, HISTORICAL_TEACHING_VERSION);

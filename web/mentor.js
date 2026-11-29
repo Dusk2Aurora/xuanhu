@@ -246,11 +246,11 @@ const RULES = {
   ],
   liver: [
     { id:'lactulose', when: S => S.gcs < 13,
-      c:'肝性脑病，血氨升高', d:'降氨治疗', s:'乳果糖 30 mL 口服/鼻饲，保持每日 2–3 次软便' },
+      c:'肝病伴意识下降', d:'复核灌注、血糖与气道', s:'结合既往肝病评估脑病，追踪意识与肝损变化' },
     { id:'avoid', when: S => S.gcs < 13,
       c:'镇静药会加重肝性脑病', d:'避免镇静', s:'不要用地西泮等苯二氮卓类' },
-    { id:'coag', when: S => (S.coag || 1) < 0.7,
-      c:'凝血因子合成不足', d:'补充凝血因子', s:'新鲜冷冻血浆 2 U' },
+    { id:'coag', when: S => S.bleedRate > 0 && !S.bleedStopped && (root.LIFE?.coagulation(S) ?? S.coag ?? 1) < 0.7,
+      c:'活动性出血伴凝血异常', d:'控制出血源，评估补充凝血因子', s:'输浆后复查凝血和容量负荷' },
   ],
 
   tamponade: [

@@ -3769,7 +3769,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.59.5';
+const APP_VERSION = '1.59.6';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -4832,6 +4832,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.59.6', notes: ['乙肝相关肝衰分别模拟病因、灌注和脑病；输浆暂时补充凝血因子。普通血透按碱缺口补碱。'] },
   { v: '1.59.5', notes: ['阿莫西林、哌拉西林他唑巴坦的用药卡可开青霉素皮试。观察进度与报告按床位保存。'] },
   { v: '1.59.4', notes: ['失败结算后可重开同一病例。输注记录中，血制品已输量显示两位小数，液体按整毫升显示。'] },
   { v: '1.59.3', notes: ['床旁心电图和十二导联报告新增低钾、心包积液压塞和地高辛负荷相关表现，可随治疗复查变化。'] },

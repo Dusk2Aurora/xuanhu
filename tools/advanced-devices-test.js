@@ -274,6 +274,40 @@ function roundTrip(S) {
 }
 
 {
+  const fields = { renalFactor: 0.25, hco3: 16, cr: 310, bun: 19 };
+  const control = bed(fields);
+  const intermittent = bed(fields);
+  const continuous = bed(fields);
+  const advanceTo = (S, minutes) => {
+    while (S.t < minutes * 60) E.tick(S, Math.min(10, minutes * 60 - S.t));
+    assert.equal(S.death, null);
+  };
+  for (const S of [control, intermittent, continuous]) advanceTo(S, 215);
+  E.ACTIONS.dialysis.apply(intermittent);
+  act(continuous, 'crrt');
+  for (const S of [control, intermittent, continuous]) advanceTo(S, 395);
+  for (const S of [intermittent, continuous]) {
+    assert.ok(S.hco3 > control.hco3 + 6 && S.hco3 <= 24);
+  }
+  act(continuous, 'crrt', false);
+
+  for (const S of [control, intermittent, continuous]) advanceTo(S, 443);
+  E.ACTIONS.dialysis.apply(intermittent);
+  act(continuous, 'crrt');
+  advanceTo(intermittent, 533);
+  const loaded = roundTrip(intermittent);
+  assert.equal(loaded.dialysisUntil, 623 * 60);
+  for (const S of [control, intermittent, continuous, loaded]) advanceTo(S, 623);
+  assert.ok(intermittent.hco3 > control.hco3 + 6 && intermittent.hco3 <= 24);
+  assert.ok(intermittent.ph < 7.45 && Math.abs(intermittent.hco3 - continuous.hco3) < 1);
+  for (const field of ['hco3', 'ph', 'k', 'cr', 'bun']) close(loaded[field], intermittent[field]);
+  for (const S of [intermittent, loaded]) {
+    assert.deepEqual(S.log.filter(([, text]) => text.includes('血液透析已结束')).map(entry => entry[3]),
+      [395 * 60, 623 * 60]);
+  }
+}
+
+{
   const S = bed({ renalFactor: 0.2, cr: 310, k: 4.5, hco3: 19, kProd: 0.16 });
   act(S, 'crrt');
   act(S, 'crrt', 'trial');

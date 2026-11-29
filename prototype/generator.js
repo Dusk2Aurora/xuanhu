@@ -778,17 +778,29 @@ const MODULES = [
     drivers:{ kProd:0.012, lactProd:0.05 },
     history:[
       [10080, '家属转述', '近一周皮肤黄染加深。'],
+      [null, '院前病史', '有慢性乙肝，近期复查提示 HBV DNA 较前上升。'],
       [null, '家属转述', '随后逐渐出现白天嗜睡、夜间烦躁。'],
     ],
     goal:['意识恢复','凝血功能改善','乳酸下降'],
     measures: { coag: 0.70 },
-    hint:'肝性脑病是"氨"的问题：乳果糖降氨，同时处理诱因（感染、出血、低钾）。别用镇静药。',
-    advance(S, dtMin){
-      /* 肝细胞坏死继续、凝血因子合成下降；乳果糖降氨可减缓损伤 */
-      const lact = (S.given || []).some(g => g && g.id === 'lactulose' && (S.t - g.t) < 21600);
-      const rate = lact ? -0.0035 : 0.0012;
+    hint:'核对乙肝病史，控制出血并维持灌注；分别复查意识、肝损伤和凝血。输浆后还需追踪肝脏自身恢复。',
+    advance(S, dtMin, E){
+      // This scenario includes chronic HBV. These rates compress the course into game time.
       const injury = S.hepatotox ?? 0.85;
-      S.hepatotox = clamp(injury + rate * dtMin, 0.25, 1);
+      const perfusion = clamp(((S.map ?? 65) - 40) / 25, 0, 1);
+      const oxygen = S.do2Crit > 0 ? clamp(S.do2 / S.do2Crit, 0, 1) : 1;
+      const reserve = Math.min(perfusion, oxygen);
+      const antiviral = E.drugActivity(S, 'entecavir');
+      // Sustained antiviral exposure suppresses the continuing insult. A missed dose does not
+      // instantly restore the untreated disease drive. Drug clocks use unscaled game minutes.
+      const minutes = dtMin / (S.hardScale || 1);
+      const target = 1 - antiviral;
+      const drive = S.hbvInjuryDrive ?? 1;
+      S.hbvInjuryDrive = target + (drive - target) * Math.exp(-minutes / (target < drive ? 35 : 720));
+      const viralInjury = 0.008 * S.hbvInjuryDrive;
+      const ischemicInjury = 0.0009 * (1 - reserve);
+      const repair = 0.008 * reserve * injury;
+      S.hepatotox = clamp(injury + (viralInjury + ischemicInjury - repair) * dtMin, 0.25, 1);
       // 引擎按肝损限制凝血能力，这里只回补本步肝功能恢复的部分。
       const repaired = Math.max(0, injury - S.hepatotox);
       if (repaired > 0) S.coag += 0.78 * repaired;

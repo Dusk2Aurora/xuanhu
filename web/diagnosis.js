@@ -16,6 +16,7 @@
 
 const EMERGENCY_CASES = root.EMERGENCY_CASES || (typeof module !== 'undefined' && module.exports ? require('./emergency-cases.js') : null);
 const CORONARY_EMERGENCIES = root.CORONARY_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./coronary-emergencies.js') : null);
+const DIAGNOSTICS = root.LIFE_EXAMS || (typeof module !== 'undefined' && module.exports ? require('./exams.js') : null);
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const num = v => (typeof v === 'number' && isFinite(v)) ? v : null;
@@ -152,6 +153,28 @@ function buildContext(S) {
     observed: field => S.diagnosticReports?.some(report => report.values?.[field] > 0),
   };
   return c;
+}
+
+function dkaKetoneEvidence(S) {
+  const current = DIAGNOSTICS.ketoneGrade(S.ketoneBurden);
+  if (current !== '未记录' && current !== '明显升高') return null;
+
+  let latest;
+  const sampledAt = report => report.sampledAt ?? report.reportedAt ?? -1;
+  for (const report of S.diagnosticReports || []) {
+    if (report.type !== 'ketones') continue;
+    if (!latest || sampledAt(report) > sampledAt(latest) ||
+        (sampledAt(report) === sampledAt(latest) && (report.reportedAt ?? -1) >= (latest.reportedAt ?? -1))) {
+      latest = report;
+    }
+  }
+
+  const result = Number.isFinite(latest?.values?.ketoneBurden)
+    ? DIAGNOSTICS.ketoneGrade(latest.values.ketoneBurden)
+    : latest?.rows?.find(row => row.label === '血酮（模拟定性）')?.value;
+  if (result === '明显升高') return '床旁血酮明显升高';
+  // 报告可落后于病程变化，按当前模型归类时标明证据来源。
+  return current === '明显升高' ? '模拟血酮负荷明显升高' : null;
 }
 
 function heatExposure(c) {
@@ -453,18 +476,20 @@ const RULES = [
     tags: ['dka', 'hyperglycemia', 'metAcidosis', 'ketosis', 'acidBase'],
     diff: ['高渗高血糖状态', '乳酸酸中毒', '饥饿性酮症', '酒精性酮症酸中毒'],
     test(c) {
-      const s = c.s;
-      if (s.glu < 13) return null;
-      const ketone = c.ab.ag > 16
-        || (c.flag('ketoneProd') != null && c.flag('ketoneProd') > 0.02)
-        || c.logHas(/酮体|酮症/);
-      const n = (s.ph < 7.30 ? 1 : 0) + (s.hco3 < 18 ? 1 : 0) + (ketone ? 1 : 0);
-      if (n < 2) return null;
-      let sc = 0.62 + n * 0.10 + (s.glu >= 25 ? 0.05 : 0);
-      const ev = [`血糖 ${s.glu} mmol/L（> 13）`, `pH ${s.ph}`, `HCO₃⁻ ${s.hco3} mmol/L`];
-      if (ketone) ev.push(`阴离子间隙 ${c.ab.ag} mmol/L，提示酮体蓄积`);
-      if (s.rr >= 24) ev.push(`呼吸 ${s.rr} 次/分，Kussmaul 样深大呼吸`);
-      return { score: clamp(sc, 0, 0.96), evidence: ev.slice(0, 5) };
+      const { s, S } = c;
+      const knownDiabetes = Boolean(S.cas?.diabetesType) ||
+        S.cas?.comorbidities?.some(name => /^(?:[12]\s*型\s*)?糖尿病$/.test(name));
+      if (s.glu < 11.1 && !knownDiabetes) return null;
+      const lowPh = s.ph < 7.30;
+      const lowBicarbonate = s.hco3 < 18;
+      if (!lowPh && !lowBicarbonate) return null;
+      const ketone = dkaKetoneEvidence(S);
+      if (!ketone) return null;
+
+      const evidence = [`血糖 ${s.glu} mmol/L`, `pH ${s.ph}`, `HCO₃⁻ ${s.hco3} mmol/L`, ketone];
+      if (s.glu < 11.1) evidence.push('既往有糖尿病');
+      const score = 0.86 + (lowPh && lowBicarbonate ? 0.10 : 0);
+      return { score, evidence };
     },
   },
   {

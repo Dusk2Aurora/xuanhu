@@ -136,7 +136,17 @@ const AKI_URINE_TARGET = 0.5;
 const AKI_SEVERE_OLIGURIA = 0.3;
 const AKI_URINE_FALL = 0.03;
 const AKI_CREATININE_RISE = 5;
+const AKI_POST_DIALYSIS_CREATININE_RISE = 10;
 const AKI_CREATININE_LIMIT = 400;
+const renalDischargeLimits = Object.freeze({
+  observationSeconds: AKI_OBSERVATION,
+  urineTarget: AKI_URINE_TARGET,
+  severeOliguria: AKI_SEVERE_OLIGURIA,
+  urineFall: AKI_URINE_FALL,
+  creatinineRise: AKI_CREATININE_RISE,
+  postDialysisCreatinineRise: AKI_POST_DIALYSIS_CREATININE_RISE,
+  creatinineLimit: AKI_CREATININE_LIMIT,
+});
 
 function glucoseDischargeTarget(hasDka, includeDkaMinimum = false) {
   if (!hasDka) return `${DISCHARGE_GLUCOSE_MIN}–${DISCHARGE_GLUCOSE_MAX} mmol/L`;
@@ -1436,6 +1446,11 @@ function restoreDischargeObservation(S, saved) {
   if (needsRenalObservation(S)) {
     // 旧趋势没有连续尿量或肌酐，读取存档后从当前开始留观。
     S.akiObservation = saved.akiObservation ?? null;
+    const mild = S.akiObservation?.mildOliguria;
+    if (mild?.creatinineNadir != null && mild.creatinineAlertLevel == null) {
+      mild.creatinineAlertLevel = akiCreatinineAlertLevel(akiDialysisStoppedAt(S), mild.since, mild.creatinineNadir);
+      delete mild.creatinineNadir;
+    }
     trackAkiObservation(S);
   }
   restoreSodiumCorrection(S, saved);
@@ -2183,12 +2198,21 @@ function applyAdverseEffects(S, exposures, changes, minutes) {
 }
 
 function ketoneProduction(S, insulinEffect) {
-  return (S.ketoneProd || 0) * (1 - 0.90 * clamp(insulinEffect + (S.insulinLoad || 0) * 0.5, 0, 1));
+  // 胰岛素储备不足时，感染或低灌注等应激可进一步驱动脂解。血糖本身不驱动产酮。
+  const reserve = S.insulinBase ?? 0.9;
+  const relativeDeficit = clamp((0.75 - reserve) / 0.4, 0, 1);
+  const absoluteDeficit = clamp((0.35 - reserve) / 0.3, 0, 1);
+  const stress = Math.max(clamp(S.infection || 0, 0, 1), clamp((70 - (S.map ?? 85)) / 25, 0, 1));
+  const secondary = KETONE_PRODUCTION_REFERENCE * Math.max(absoluteDeficit, relativeDeficit * stress);
+  const drive = Math.max(S.ketoneProd || 0, secondary);
+  return drive * (1 - 0.90 * clamp(insulinEffect + (S.insulinLoad || 0) * 0.5, 0, 1));
 }
 
 function restoreKetoneBurden(S) {
   if (!Number.isFinite(S.ketoneBurden)) {
-    S.ketoneBurden = clamp(ketoneProduction(S, insulinActivity(S)) / KETONE_PRODUCTION_REFERENCE, 0, 1);
+    // 已有入院酮症的病例带入基线。继发负荷从病程逐步累积，兼容没有此字段的旧档。
+    const baseline = S.ketoneProd > 0 ? ketoneProduction(S, insulinActivity(S)) : 0;
+    S.ketoneBurden = clamp(baseline / KETONE_PRODUCTION_REFERENCE, 0, 1);
   }
 }
 
@@ -2447,9 +2471,20 @@ function canObserveMildOliguria(S, spontaneous) {
   return !ADVANCED.active(S, 'vaEcmo') && !running.length && !timed.length;
 }
 
+function akiDialysisStoppedAt(S) {
+  return Math.max(S.dialysisUntil ?? -1, S.advancedCare?.crrt?.stoppedAt ?? -1);
+}
+
+function akiCreatinineAlertLevel(dialysisStoppedAt, sampleTime, creatinine) {
+  // 停透后的首个留观窗口允许小幅再平衡，后续新样本恢复通常的趋势容差。
+  const postDialysisRebound = dialysisStoppedAt >= 0 && sampleTime + 1e-7 >= dialysisStoppedAt &&
+    sampleTime + 1e-7 < dialysisStoppedAt + AKI_OBSERVATION;
+  return creatinine + (postDialysisRebound ? AKI_POST_DIALYSIS_CREATININE_RISE : AKI_CREATININE_RISE);
+}
+
 function akiObservationWorsened(window, spontaneous, creatinine) {
   return window.urinePeak - spontaneous >= AKI_URINE_FALL ||
-    creatinine - window.creatinineNadir >= AKI_CREATININE_RISE;
+    creatinine >= window.creatinineAlertLevel;
 }
 
 function needsRenalObservation(S) {
@@ -2469,13 +2504,14 @@ function trackAkiObservation(S, previousTime = S.t) {
 
   // 轻度少尿沿用同一个留观窗口，按每拍估算的自身尿量和肌酐判断是否恶化。
   if (canObserveMildOliguria(S, spontaneous)) {
+    const creatinineAlertLevel = akiCreatinineAlertLevel(akiDialysisStoppedAt(S), S.t, S.cr);
     let window = observation.mildOliguria;
     if (!window || akiObservationWorsened(window, spontaneous, S.cr)) {
-      window = { since: S.t, urinePeak: spontaneous, creatinineNadir: S.cr };
+      window = { since: S.t, urinePeak: spontaneous, creatinineAlertLevel };
       observation.mildOliguria = window;
     } else {
       window.urinePeak = Math.max(window.urinePeak, spontaneous);
-      window.creatinineNadir = Math.min(window.creatinineNadir, S.cr);
+      window.creatinineAlertLevel = Math.min(window.creatinineAlertLevel, creatinineAlertLevel);
     }
   } else {
     observation.mildOliguria = null;
@@ -3264,7 +3300,7 @@ function advancePhysiology(S, dtSec) {
   }
   /* 胰岛素充足时酮体被外周组织氧化，等量 HCO₃ 再生
      （β-羟丁酸是"潜在碳酸氢盐"）——替代原来"补碱之外没有任何回收途径"的写法 */
-  const ketoRecover = 0.060 * clamp(insEff - 0.6, 0, 1.6);
+  const ketoRecover = 0.060 * clamp(insEff - 0.6, 0, 1.6) * clamp(S.ketoneBurden / 0.15, 0, 1);
   const bicarbonateBaseline = 24 + chronicRespiratoryBicarbonate(S);
   const hco3Gen = clamp(0.004 * (bicarbonateBaseline - S.hco3) / 8 + 0.004, 0.0015, 0.020)
                 * clamp(gfrNow / 110, 0.12, 1.1)
@@ -3936,8 +3972,10 @@ function assessAkiDischarge(S, add, observationDeadlines) {
   }
 
   const samples = observation?.samples ?? [];
-  const nadir = Math.min(...samples.map(sample => sample.cr));
-  if (S.cr - nadir >= AKI_CREATININE_RISE) {
+  const dialysisStoppedAt = akiDialysisStoppedAt(S);
+  const nadir = Math.min(...samples.filter(sample =>
+    S.cr >= akiCreatinineAlertLevel(dialysisStoppedAt, sample.t, sample.cr)).map(sample => sample.cr));
+  if (Number.isFinite(nadir)) {
     add(`肾功能观察期间肌酐回升（${Math.round(nadir)} → ${Math.round(S.cr)} µmol/L），需继续复查趋势`, false);
   }
 
@@ -4574,7 +4612,8 @@ const API = {
               stopTpe: S => advancedDeviceAction(S, 'tpe', false),
               advancedDeviceCost: S => S.deviceCost || 0, advancedDischargeBlockers: ADVANCED.dischargeBlockers,
               eegReading: ADVANCED.eegReading, aorticBypassIndicated, aorticBypassReady, aorticPerfusionStable,
-              dischargeCheck, signDischarge, glucoseDischargeTarget, glucoseReviewStatus, potassiumTarget, convulsionSigns, conditionReviewBaseline, conditionReviewChange,
+              dischargeCheck, signDischarge, glucoseDischargeTarget, glucoseReviewStatus, potassiumTarget, renalDischargeLimits,
+              convulsionSigns, conditionReviewBaseline, conditionReviewChange,
               EXAMS, EXAM_GROUPS, TEST_GROUPS, examine, reports, getReport, knownResults, craniotomyAssessment,
               auscultate, orderTest, pollTests, testValue, chestXrayReports, restoreChestXrayReports,
               computeMap, fmt, endCase, setBleedingRate, restoreBleeding, caseDifficulty, allowsRiskyActions, procedureRisk, procedureRetryBlock, resolveProcedure,

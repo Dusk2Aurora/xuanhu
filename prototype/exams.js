@@ -48,7 +48,7 @@ const TESTS = {
   penicillin_skin: { group: 'targeted', medicationOnly: true, name: '青霉素皮试', min: 20, cost: 10,
     fields: ['penicillinSkinPositive'], canOrder: S => !S.tests?.penicillin_skin && !penicillinSkinTestBlocker(S), unavailable: penicillinSkinTestBlocker },
   glucose: { group: 'urgent', name: '指尖血糖', min: 1, cost: 10, fields: ['glu'], desc: '快速筛查血糖异常，可复测变化。' },
-  ketones: { group: 'urgent', name: '床旁血酮', min: 3, cost: 30, fields: [], desc: '记录模拟的定性血酮结果，结合血糖、血气与渗透压鉴别。' },
+  ketones: { group: 'urgent', name: '床旁血酮', min: 3, cost: 30, fields: ['ketoneBurden'], desc: '记录模拟的定性血酮结果，结合血糖、血气与渗透压鉴别。' },
   ecg: { group: 'urgent', reportKind: 'ecg', name: '12 导联心电图', min: 5, cost: 40,
     fields: ['ischemicStDepression', 'acuteStElevation', 'inferiorStElevation'], desc: '记录节律、传导、QT 间期和 ST–T 改变。' },
   right_ecg: { group: 'urgent', reportKind: 'ecg', name: '右胸导联心电图', min: 3, cost: 40,
@@ -451,9 +451,8 @@ function targetedSample(S, type, sample, E) {
     }
     case 'ketones': {
       const burden = S.ketoneBurden;
-      if (!Number.isFinite(burden)) return [row('血酮（模拟定性）', '未记录')];
-      return [row('血酮（模拟定性）', burden >= 0.55 ? '明显升高' : burden >= 0.15 ? '轻度升高' : '未见明显升高',
-        burden >= 0.15 && '异常')];
+      if (Number.isFinite(burden)) sample.ketoneBurden = burden;
+      return [row('血酮（模拟定性）', ketoneGrade(burden), burden >= 0.15 && '异常')];
     }
     case 'metabolism':
       sample.anionGap = rounded(S.na - S.cl - S.hco3, 1);
@@ -575,7 +574,12 @@ function imagingRows(S, type, sample) {
   }
 }
 
-const API = { EXAM_GROUPS, TEST_GROUPS, EXAMS, TESTS, bedside, valueRow, labRows, ecgSample, ecgRows, targetedSample, imagingRows, advanceTroponin };
+function ketoneGrade(burden) {
+  if (!Number.isFinite(burden)) return '未记录';
+  return burden >= 0.55 ? '明显升高' : burden >= 0.15 ? '轻度升高' : '未见明显升高';
+}
+
+const API = { EXAM_GROUPS, TEST_GROUPS, EXAMS, TESTS, bedside, valueRow, labRows, ecgSample, ecgRows, targetedSample, imagingRows, advanceTroponin, ketoneGrade };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 root.LIFE_EXAMS = API;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

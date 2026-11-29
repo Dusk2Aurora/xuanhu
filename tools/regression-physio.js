@@ -1029,6 +1029,42 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
     E.signDischarge(bed).status === 'normal' && E.signDischarge(legacyBed).status === 'normal',
     '常规处置后自身尿量达标，离透析稳定满 30 个模拟分钟');
 
+  const n5 = E.create(G.generate(5, 101, ['aki']), { weight: 100 });
+  startDialysis(n5);
+  advance(n5, 180 * 60 - 20);
+  // 从反馈的停透读数出发，让模型自行生成后续轻度回升。
+  Object.assign(n5, { cr: 67, crProd: 0.78 });
+  advance(n5, 20);
+  const n5StartCr = n5.cr;
+  const n5Deadline = n5.t + 30 * 60;
+  advance(n5, 15 * 60);
+  const n5Saved = serialize(n5);
+  const n5LegacyWindow = n5Saved.akiObservation.mildOliguria;
+  n5LegacyWindow.creatinineNadir = n5StartCr;
+  delete n5LegacyWindow.creatinineAlertLevel;
+  const n5Restored = Object.assign(E.create(n5.cas), n5Saved);
+  E.restoreDischargeObservation(n5Restored, n5Saved);
+  advance(n5Restored, 15 * 60 - 0.2);
+  const n5Early = E.dischargeCheck(n5Restored);
+  advance(n5Restored, 0.2);
+  const n5ObservedCr = n5Restored.cr;
+  const n5Normal = Object.assign(E.create(n5.cas), serialize(n5Restored));
+  check('N5 停透后肌酐 67→73，满留观后可正常签字', Math.round(n5StartCr) === 67 && Math.round(n5ObservedCr) === 73 &&
+    n5Early.reasons.length === 1 && n5Early.observationEndsAt === n5Deadline &&
+    E.signDischarge(n5Normal).status === 'normal' && !E.scoreBreakdown(n5Normal).items.some(item => item.delta === -30),
+    '读档保留轻度少尿的已累计留观，血肌酐小幅回升不触发出院扣分');
+
+  advance(n5Restored, 60);
+  const n5AfterDeadline = E.dischargeCheck(n5Restored);
+  n5Restored.crProd = 1;
+  advance(n5Restored, 29 * 60);
+  const n5ContinuedRise = n5Restored.cr - n5ObservedCr;
+  const n5Continued = E.signDischarge(n5Restored);
+  check('N5 停透初期过后再次持续回升仍会拦截签字', n5AfterDeadline.ok && n5ContinuedRise >= 5 && n5ContinuedRise < 10 &&
+    n5Continued.status === 'penalized' && n5Continued.reasons.some(reason => reason.includes('肌酐回升')) &&
+    E.scoreBreakdown(n5Restored).items.some(item => item.delta === -30 && item.label === '出院条件未达标'),
+    '满留观后一过性回升不会立刻重新报警，后续持续回升恢复按常规阈值复评');
+
   const mild = make({ weight: 100 });
   const urineRate = bed => bed.uo * 60 / bed.patient.weight;
   startDialysis(mild);
@@ -1041,7 +1077,7 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
   const factorBeforeDip = mildDip.renalFactor;
   const crBeforeRebound = mildRebound.cr;
   mildDip.renalFactor *= 0.88;
-  mildRebound.cr += 6;
+  mildRebound.cr += 12;
   for (const changed of [mildDip, mildRebound]) advance(changed, 20);
   const dippedUrine = urineRate(mildDip);
   const dipped = E.dischargeCheck(mildDip);

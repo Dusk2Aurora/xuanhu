@@ -352,6 +352,38 @@ for (const id of Object.keys(FIXED)) {
 }
 check(fixedOk === fixedTotal, `固定病例应全部分类正确（${fixedOk}/${fixedTotal}）`);
 
+
+/* ---------------- 血酮证据回归 ---------------- */
+{
+  const diagnosed = S => D.classifyAll(S).find(dx => dx.primaryId === 'dka');
+  const S = E.create('dka');
+  check(diagnosed(S)?.evidence.includes('模拟血酮负荷明显升高'), '入院时使用当前模型血酮');
+
+  const nonKetotic = E.create({ id: 'stress-hyperglycemia', init: { ...GEN.BASE } });
+  Object.assign(nonKetotic, { glu: 24, ph: 7.20, hco3: 12, cl: 100, lac: 8, ketoneBurden: 0.10 });
+  nonKetotic.log.push(['00:00:00', '已安排床旁血酮以排查酮症', 'info']);
+  check(!diagnosed(nonKetotic), '单有高血糖、高阴离子间隙酸中毒与提及酮症的日志时保留鉴别');
+
+  S.t = E.orderTest(S, 'ketones');
+  E.pollTests(S);
+  const positive = E.reports(S, 'ketones').at(-1);
+  check(diagnosed(S)?.evidence.includes('床旁血酮明显升高'), '采用实际回报的床旁血酮证据');
+  const legacy = { ...S, ketoneBurden: undefined, diagnosticReports: [{ ...positive, values: {} }] };
+  check(diagnosed(legacy)?.evidence.includes('床旁血酮明显升高'), '旧档的定性血酮行仍可支持 DKA');
+  check(!diagnosed({ ...S, ketoneBurden: 0.15 }), '历史血酮阳性与当前模型已缓解时不再识别活动性 DKA');
+
+  const mild = { type: 'ketones', sampledAt: 60, reportedAt: 240, values: { ketoneBurden: 0.54 } };
+  const delayed = { ...positive, reportedAt: 245 };
+  const latestMild = { ...S, t: 245, diagnosticReports: [mild, delayed] };
+  check(!diagnosed({ ...latestMild, ketoneBurden: undefined }), '当前值缺失时按采样时间采用更新的轻度血酮');
+  check(diagnosed(latestMild)?.evidence.includes('模拟血酮负荷明显升高'), '当前明显升高优先于较早的轻度血酮，注明模拟证据');
+  const negative = { ...mild, values: { ketoneBurden: 0.10 } };
+  const afterNegative = diagnosed({ ...S, t: 245, diagnosticReports: [negative] });
+  check(afterNegative?.evidence.includes('模拟血酮负荷明显升高') &&
+    !afterNegative.evidence.includes('床旁血酮明显升高'), '旧阴性结果之后的明显升高归于当前模型');
+  check(diagnosed({ ...S, glu: 10 })?.evidence.includes('既往有糖尿病'), '有糖尿病史且低于高血糖阈值时仍核对酸中毒与血酮');
+}
+
 /* ---------------- 汇总 ---------------- */
 section('汇总');
 console.log(`断言失败：${fails.length} · 人工核对提示：${warns.length}`);

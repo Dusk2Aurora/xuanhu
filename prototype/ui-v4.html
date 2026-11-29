@@ -481,6 +481,15 @@ button.drow:disabled { opacity: .7; cursor: default; }
 #detail[data-view="operation-log"] #dKv > * { padding: 7px 0; border-bottom: 1px solid var(--line); }
 #detail[data-view="operation-log"] dt { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 #detail[data-view="infusions"] #dKv { display: block; }
+#detail[data-view="discharge-standards"] .detail-panel { width: min(660px, 100%); }
+#detail[data-view="discharge-standards"] #dKv { display: block; margin: 0; }
+#detail[data-view="discharge-standards"] dt {
+  margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line);
+  font-size: 14px; font-weight: 700; color: var(--accent);
+}
+#detail[data-view="discharge-standards"] dt:first-child { margin-top: 0; }
+#detail[data-view="discharge-standards"] ul { margin: 6px 0 0; padding-left: 1.4em; line-height: 1.55; }
+#detail[data-view="discharge-standards"] li + li { margin-top: 6px; }
 .infusion-section + .infusion-section { margin-top: 16px; }
 .infusion-section > dt { font-weight: 700; }
 .infusion-row { padding: 10px 0; border-bottom: 1px solid var(--line); }
@@ -1029,6 +1038,7 @@ button.drow:disabled { opacity: .7; cursor: default; }
       <h2 class="cap">随身工具</h2>
       <div class="links">
         <button type="button" data-act="handbook">行医手册</button>
+        <button type="button" data-act="dischargeStandards" aria-haspopup="dialog">出院规范</button>
         <button type="button" data-act="records">病历档案</button>
         <button type="button" data-act="consult">会诊</button>
         <button type="button" data-act="chart">指标走势</button>
@@ -1088,6 +1098,7 @@ button.drow:disabled { opacity: .7; cursor: default; }
 <script src="advanced-care.js"></script>
 <script src="pe-intervention.js"></script>
 <script src="engine.js"></script>
+<script src="discharge-standards.js"></script>
 <script src="diagnosis.js"></script>
 <script src="handbook.js"></script>
 <script src="signs.js"></script>

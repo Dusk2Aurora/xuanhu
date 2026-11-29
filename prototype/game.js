@@ -2095,6 +2095,16 @@ function dischargeMenuRows(patient, assessment) {
   return rows;
 }
 
+function openDischargeStandards() {
+  const sections = window.DISCHARGE_STANDARDS.map(([heading, rules]) => [
+    escapeHtml(heading),
+    `<ul>${rules.map(([label, rule]) =>
+      `<li><strong>${escapeHtml(label)}</strong> ${escapeHtml(rule)}</li>`).join('')}</ul>`,
+  ]);
+  openDetail('出院规范', '全病例通用参考 · 模拟判定', sections, '');
+  $('#detail').dataset.view = 'discharge-standards';
+}
+
 function confirmSignedDischarge(patient) {
   openSheet('是否签字出院？', patient.patient.name, [
     { n: '取消', tag: '', amt: '', run: openBedsideMenu },
@@ -4046,7 +4056,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.60.6';
+const APP_VERSION = '1.60.7';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -4593,6 +4603,7 @@ function openBedsideMenu(assessment) {
   }
   const rows = [
     ...dischargeMenuRows(patient, assessment),
+    {n:'出院规范', tag:'通用标准 · 病例附加条件', amt:'查看', run:openDischargeStandards},
     ...(isCurrentPatient(patient) ? [
       {n:'查看操作日志', tag:'当前床位', amt:'查看', run: () => openOperationLog(patient)},
       {n:'当前输液与泵药', tag:'输注进度与泵速', amt:'查看', run: () => openInfusions(patient)},
@@ -5128,6 +5139,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.60.7', notes: ['菜单新增分项「出院规范」。停透后区分首个观察窗内的小幅肌酐回升与后续恶化。', '胰岛素储备不足时，感染与低灌注可驱动继发产酮。床旁血酮复查、酸碱变化和结算诊断使用相应的血酮负荷。'] },
   { v: '1.60.6', notes: ['普通血透和 CRRT 均可清除尿素和肌酐、补碱、缓慢调节钠氯钙，并按容量与灌注情况超滤。', 'CRRT 回路可缓慢降温或复温，目标 36.8 ℃。试撤时暂停回路控温，合用亚低温或手术体外循环控温时遵从专用设备目标。'] },
   { v: '1.60.5', notes: ['修复多个标签页打开病房时旧进度覆盖新存档的问题。', '出院评估纳入进行中的透析和未解除的尿潴留。烧伤合并其他高产钾疾病时保留相应病程。', '室速转复、肺栓塞取栓和抗惊厥带教提示核对实际给药。病例或探索结束时同步收尾输液与介入记录。'] },
   { v: '1.60.4', notes: ['N1–N5 的出院评估可回看已测得的异常血管张力及测量时间。N6、N7 的出院评估只显示整体是否达标，查体结果可从本床报告复阅。'] },
@@ -5375,6 +5387,7 @@ function bindLobby() {
     const actions = {
     handbook: openHandbook, records: openRecords, stats: openStats, chart: openChart, consult: openConsult,
     ach: openAchievements, about: openAbout, download: openGetLatest, sound: openSoundSettings,
+    dischargeStandards: openDischargeStandards,
     diff: () => openSheet('难度设置', '病例与指导', difficultyRows()),
     tutorial: () => TUTORIAL.open(0),
     reset: confirmSaveReset,

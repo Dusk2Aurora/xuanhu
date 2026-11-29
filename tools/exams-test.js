@@ -294,6 +294,25 @@ for (const S of [bed('dka'), E.create('dka')]) {
   assert.match(reportText(E.getReport(S, first.id)), /明显升高/);
 }
 
+// 给同一高血糖床位施加不同的感染负荷、胰岛素储备和给药，复查时核对真实采样。
+for (const [reserve, infection, treated, grade] of [
+  [0.45, 0.9, false, '轻度升高'], [0.9, 0.9, false, '未见明显升高'],
+  [0.55, 0, false, '未见明显升高'], [0.45, 0.9, true, '未见明显升高'],
+]) {
+  const S = healthy();
+  Object.assign(S, { insulinBase: reserve, infection, glu: 16 });
+  const admission = finish(S, 'ketones');
+  for (let i = 0; i < 135; i++) {
+    if (treated && i % 40 === 0) E.give(S, 'insulin', 10, '静推');
+    E.tick(S, 60);
+  }
+  const repeat = finish(restore(S), 'ketones');
+  assert.ok(S.running);
+  assert.equal(admission.values.ketoneBurden, 0);
+  assert.equal(repeat.values.ketoneBurden, S.ketoneBurden);
+  assert.equal(repeat.rows[0].value, grade);
+}
+
 /* 肺部感染胸片提供病灶线索；治疗后的短期观察使用灌注和乳酸。 */
 {
   const S = E.create('sepsis');

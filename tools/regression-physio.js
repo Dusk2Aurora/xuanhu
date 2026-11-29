@@ -1728,9 +1728,15 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
   assert.equal(restored.criticalCondition?.deadline, shockDeadline);
   assert.equal(restored.death, null);
   E.tick(restored, 1);
-  assert.equal(restored.death?.t, shockDeadline);
-  assert.equal(restored.death.reason, '循环衰竭（持续严重低灌注）');
-  assert.equal(restored.death.underlyingCause, '低血容量性休克');
+  assert.equal(restored.arrestStartedAt, shockDeadline);
+  assert.equal(restored.rhythm, 'pea');
+  assert.equal(restored.death, null);
+  advance(restored, 89);
+  assert.equal(restored.death, null);
+  advance(restored, 240);
+  assert.equal(restored.rhythm, 'asystole');
+  assert.equal(restored.death?.reason, '心脏骤停，复苏失败');
+  assert.equal(restored.death?.underlyingCause, '低血容量性休克');
 
   circulation.vol = volume;
   advance(circulation, 10);
@@ -1753,7 +1759,46 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
   assert.equal(partialRecovery.severeHypotensionSince, null);
   assert.equal(partialRecovery.criticalCondition?.deadline, partialDeadline);
   advance(partialRecovery, partialDeadline - partialRecovery.t);
-  assert.equal(partialRecovery.death?.t, partialDeadline);
+  assert.equal(partialRecovery.arrestStartedAt, partialDeadline);
+  assert.equal(partialRecovery.rhythm, 'pea');
+  assert.equal(partialRecovery.death, null);
+
+  const poorVentilation = { vol: 5, rr: 3, pao2: 35, paco2: 85, mod: { rr: -35 } };
+  for (const [id, init, injury, cause] of [
+    ['dysoxia', { vol: 5, hb: 26 }, 25, '组织缺氧（DO₂ 持续低于临界值）'],
+    ['hypox', poorVentilation, 8, '呼吸衰竭（持续严重低氧）'],
+  ]) {
+    const bed = makeBed(init);
+    bed.insult[id] = injury;
+    E.tick(bed, 1);
+    assert.equal(bed.criticalCondition?.id, id);
+    const deadline = bed.criticalCondition.deadline;
+    advance(bed, deadline - bed.t - 1);
+    assert.ok(E.hasPulse(bed) && bed.map >= 65);
+    assert.equal(bed.death, null);
+    E.tick(bed, 1);
+    assert.equal(bed.arrestStartedAt, deadline);
+    assert.equal(bed.rhythm, 'pea');
+    assert.equal(bed.death, null);
+    advance(bed, 250);
+    assert.equal(bed.death?.reason, '心脏骤停，复苏失败');
+    assert.equal(bed.death?.underlyingCause, cause);
+  }
+
+  const resuscitated = makeBed(poorVentilation);
+  resuscitated.insult.hypox = 8;
+  assert.ok(E.startAccess(resuscitated, 'io').ok);
+  E.tick(resuscitated, 1);
+  advance(resuscitated, resuscitated.criticalCondition.deadline - resuscitated.t);
+  assert.equal(resuscitated.rhythm, 'pea');
+  E.examine(resuscitated, 'central_pulse');
+  E.ACTIONS.intubate.apply(resuscitated);
+  E.ACTIONS.cpr.apply(resuscitated);
+  assert.ok(E.orderMedication(resuscitated, 'epi', 1, '静推').ok);
+  advance(resuscitated, 100);
+  assert.equal(resuscitated.rhythm, 'sinus');
+  assert.ok(resuscitated.roscAt != null && resuscitated.running && E.hasPulse(resuscitated));
+  assert.equal(resuscitated.arrestStartedAt, null);
 
   const recurrent = makeBed();
   recurrent.vol = 2.4;
@@ -1844,6 +1889,87 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
   E.tick(arrest, 1);
   assert.equal(arrest.death?.t, arrestDeadline);
   assert.equal(arrest.death.reason, '心脏骤停，复苏失败');
+
+  const brainFailure = makeBed({ icp: 1.8, hematoma: 0.5 });
+  const mixedFailure = makeBed({ icp: 1.8, hematoma: 0.5 });
+  for (const bed of [brainFailure, mixedFailure]) {
+    bed.insult.icp = 22;
+    E.ACTIONS.intubate.apply(bed);
+    E.tick(bed, 1);
+    const deadline = bed.criticalCondition?.deadline;
+    assert.equal(bed.criticalCondition?.id, 'icp');
+    advance(bed, deadline - bed.t - 1);
+    assert.ok(bed.map >= 65 && bed.sao2 >= 0.9 && bed.gcs === 3 && bed.spontaneousRr <= 5);
+    assert.equal(bed.death, null);
+    if (bed === mixedFailure) bed.vol = 1.5;
+    E.tick(bed, 1);
+  }
+  assert.equal(brainFailure.death?.reason, '中枢衰竭（深昏迷伴自主呼吸受抑）');
+  assert.equal(brainFailure.death?.underlyingCause, '颅内血肿');
+  assert.equal(brainFailure.arrestStartedAt, null);
+  assert.equal(mixedFailure.death, null);
+  assert.equal(mixedFailure.rhythm, 'pea');
+  assert.equal(mixedFailure.arrestStartedAt, mixedFailure.t);
+  assert.equal(mixedFailure.arrestUnderlyingCause, '低血容量性休克');
+}
+
+{
+  const spec = G.generateVersion(7, 665093480, 11);
+  const { patient } = spec;
+  assert.deepEqual(patient, { name: '孙若', sex: '女', age: 20, height: 167, weight: 74 });
+  assert.deepEqual(spec.cases, ['ectopic', 'liverFailure', 'stemi']);
+  const advance = (bed, time) => {
+    while (bed.running && bed.t + 1e-7 < time) {
+      E.tick(bed, 0.2);
+      G.step(bed, 0.2, E);
+    }
+  };
+
+  const untreated = E.create(spec, patient);
+  advance(untreated, 300);
+  assert.equal(untreated.criticalCondition?.id, 'shock');
+  assert.equal(untreated.criticalCondition?.phase, 'critical');
+  const deadline = untreated.criticalCondition.deadline;
+  advance(untreated, deadline - 0.2);
+  const before = E.snapshot(untreated);
+  assert.equal(before.rhythm, 'sinus');
+  assert.ok(before.hr > 100 && before.rr > 0 && before.spo2 >= 94);
+  assert.ok(before.map < 30 && before.do2 < 0.65 * untreated.do2Crit);
+  assert.ok(E.examine(untreated, 'central_pulse').values.centralPulse);
+  advance(untreated, deadline);
+  const collapsed = E.snapshot(untreated);
+  assert.equal(untreated.death, null);
+  assert.equal(collapsed.rhythm, 'pea');
+  assert.ok(collapsed.hr > 0 && collapsed.hr < before.hr);
+  assert.deepEqual([collapsed.map, collapsed.co, collapsed.do2, collapsed.rr, collapsed.spo2], [0, 0, 0, 0, null]);
+  assert.equal(E.examine(untreated, 'central_pulse').values.centralPulse, 0);
+  assert.equal(untreated.events.filter(event => event.id === 'pea').length, 1);
+  advance(untreated, deadline + 65);
+  assert.equal(untreated.rhythm, 'asystole');
+  assert.equal(E.snapshot(untreated).hr, 0);
+  assert.equal(untreated.death, null);
+  advance(untreated, deadline + 250);
+  assert.equal(untreated.death?.reason, '心脏骤停，复苏失败');
+  assert.equal(untreated.death?.underlyingCause, '失血性休克');
+
+  const treated = E.create(spec, patient);
+  assert.ok(E.startAccess(treated, 'io').ok);
+  advance(treated, 21);
+  if (!E.accessState(treated).lines.length) assert.ok(E.startAccess(treated, 'io').ok);
+  advance(treated, 300);
+  assert.equal(treated.criticalCondition?.phase, 'critical');
+  E.ACTIONS.surgery.apply(treated);
+  E.ACTIONS.intubate.apply(treated);
+  E.ACTIONS.pci.apply(treated);
+  assert.ok(treated.surgicalHemostasisAt != null && treated.reperfused && treated.vent);
+  for (const [id, dose, route] of [
+    ['prbc', 4, '输血'], ['norepi', 24, '持续静脉泵入'], ['nacl', 1000],
+    ['pcc4'], ['dextrose50', 12.5],
+  ]) assert.ok(E.orderMedication(treated, id, dose, route).ok, id);
+  advance(treated, 1000);
+  assert.equal(treated.rhythm, 'sinus');
+  assert.equal(treated.arrestStartedAt, null);
+  assert.ok(treated.running && treated.map >= 65 && treated.do2 > 0.65 * treated.do2Crit);
 }
 
 {

@@ -57,6 +57,33 @@ for (const [mode, fixture] of fixtures) {
     `${mode} 输注应增加体液`);
 }
 
+// 核对公开给药入口、不同出血部位和两种 PPI 对氯吡格雷的区别。
+function ppiCourse(sites, orders, minutes) {
+  const S = E.create({ id: 'ppi-course', init: { ...CASEGEN.BASE, bleedingSites: sites },
+    prehospitalAccess: { type: 'cvc', side: 'right' } }, patient);
+  for (const [id, dose, route] of orders) assert.ok(E.orderMedication(S, id, dose, route).ok);
+  return advance(S, minutes);
+}
+const pantoprazoleIV = ['pantoprazole', 40, '静滴'];
+const pantoprazolePO = ['pantoprazole', 40, '口服'];
+const omeprazole = ['omeprazole', 80, '静推'];
+const clopidogrel = ['clopidogrel', 300, '口服'];
+for (const order of [pantoprazoleIV, pantoprazolePO, omeprazole]) {
+  const bleed = { bleed: 0.003 };
+  const control = ppiCourse(bleed, [], 50);
+  const treated = ppiCourse(bleed, [order], 50);
+  assert.ok(treated.rbcMass > control.rbcMass && treated.bleedingSites.bleed === bleed.bleed && !treated.bleedStopped);
+  assert.equal(ppiCourse({ trauma: 0.003 }, [order], 50).rbcMass, ppiCourse({ trauma: 0.003 }, [], 50).rbcMass);
+}
+assert.equal(ppiCourse({ bleed: 0.003 }, [pantoprazolePO], 5).rbcMass, ppiCourse({ bleed: 0.003 }, [], 5).rbcMass);
+const baseline = ppiCourse({}, [], 60).coag;
+const mono = ppiCourse({}, [clopidogrel], 60).coag;
+assert.equal(ppiCourse({}, [clopidogrel, pantoprazoleIV], 60).coag, mono);
+for (const orders of [[omeprazole, clopidogrel], [clopidogrel, omeprazole]]) {
+  const combined = ppiCourse({}, orders, 60).coag;
+  assert.ok(mono < combined && combined < baseline, '奥美拉唑部分减弱氯吡格雷作用');
+}
+
 // 去除抽签差异，比较同一例室颤在药物起效前后的除颤结果。
 function shockWith(prescriptionTime, dose, atMinute) {
   const S = E.create(fixtures[0][1], patient);
@@ -171,5 +198,45 @@ assert.ok(overdose.mod.rr < sedated.mod.rr);
 advance(sedated, 18);
 assert.ok(sedated.gcs >= 14);
 assert.equal(new Set(pairs).size, pairs.length, '每组相互作用只计算一次');
+
+const seizureFixture = fixtures[0][1];
+for (const [id, multiplier, minutes] of [['theophylline', 5, 30], ['lithium', 5, 120], ['amitriptyline', 4.1, 120]]) {
+  const [exposed, control] = compare(seizureFixture, id, minutes, multiplier);
+  assert.ok(E.convulsionSigns(exposed), `${id} 过量可见抽搐`);
+  assert.equal(E.convulsionSigns(control), null);
+  if (id === 'amitriptyline') assert.ok(exposed.tca > 0.2, '阿米替林仍有三环类心脏毒性');
+  advance(exposed, 1000);
+  assert.ok(exposed.running && exposed.pk.length === 0);
+  assert.equal(exposed.seizure, 0, `${id} 清除后抽搐消退`);
+  assert.equal(E.convulsionSigns(exposed), null);
+}
+
+{
+  const [exposed] = compare(seizureFixture, 'theophylline', 30, 5);
+  const { cas, ...snapshot } = exposed;
+  const saved = JSON.parse(JSON.stringify(snapshot));
+  const restored = Object.assign(E.create(seizureFixture, patient), saved);
+  E.restorePatient(restored, saved);
+  assert.equal(advance(restored, 1).seizure, advance(exposed, 1).seizure, '药源性抽搐从存档续接病程');
+  assert.equal(E.give(exposed, 'diazepam', 10), 10);
+  assert.equal(advance(exposed, 1).seizure, 0, '止惊后已清除的药源性分量不会回流');
+
+  const { drugSeizure, ...legacySave } = saved;
+  legacySave.pk = [];
+  const legacy = Object.assign(E.create(seizureFixture, patient), legacySave);
+  E.restorePatient(legacy, legacySave);
+  assert.ok(E.convulsionSigns(legacy));
+  assert.equal(advance(legacy, 240).seizure, 0, '旧档的药源性抽搐可在药物清除后消退');
+}
+
+{
+  const primary = { ...seizureFixture, tags: ['seizure'], init: { ...CASEGEN.BASE, seizure: 0.25 } };
+  const [exposed, control] = compare(primary, 'theophylline', 30, 5);
+  assert.ok(exposed.seizure > control.seizure, '可在原发抽搐上叠加药源性抽搐');
+  advance(exposed, 240);
+  advance(control, 240);
+  assert.ok(Math.abs(exposed.seizure - control.seizure) < 1e-9 && E.convulsionSigns(exposed),
+    '药源性部分消退后保留病例原发抽搐');
+}
 
 console.log('普通病例、急诊首诊与无病探索的物质效应通过');

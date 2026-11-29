@@ -350,6 +350,9 @@ function ecgRows(sample, type) {
       rows.push(abnormal('房室关系', 'P 波与 QRS 各自规则，PR 间期不固定，房室分离'));
       if (sample.paced) rows.push(row('起搏', '起搏尖峰后出现增宽 QRS，提示心室电捕获'));
       break;
+    case 'pea':
+      rows.push(row('床旁复评', '有组织电活动，立即检查中央动脉搏动'));
+      return rows;
     case 'monomorphic_vt':
     case 'pulseless_vt':
       rows.push(abnormal('QRS 波群', '规则、宽大且形态一致'), row('床旁复评', '立即检查中央动脉搏动'));

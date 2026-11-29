@@ -2595,9 +2595,9 @@ function openReports() {
   const monitor = !isEDIntake(S) && isSevere(S) ? E.snapshot(S) : null;
   if (monitor) rows.push(...monitorReportRows(monitor));
   if (!rows.length) rows.push(['暂无报告', '在「检查」查体或开单，结果回报后可在这里复阅。']);
-  const potassium = E.knownResults(S).k?.value;
+  const potassiumWarning = !isEDIntake(S) && (monitor?.k > 6.5 || E.knownResults(S).k?.value > 6.5);
   openDetail('报告', S.patient.name + ' · ' + reports.length + ' 份已记录', rows,
-    monitor?.k > 6.5 || potassium > 6.5 ? '最近的血钾读数达到游戏危急值。' : '');
+    potassiumWarning ? '最近的血钾读数达到游戏危急值。' : '');
   $('#detail').dataset.view = 'reports';
 }
 
@@ -2646,18 +2646,41 @@ function monitorReportRows(monitor) {
 }
 
 /* ---------------- 时钟 / 主循环 ---------------- */
+// 首诊床位只显示监护可见的异常或下一项床旁复评，保留未检查病因。
+function emergencyReassessment(patient, id) {
+  const vitals = E.snapshot(patient);
+  switch (id) {
+    case 'shock':
+    case 'dysoxia':
+      if (vitals.sys < 90) return '低血压 · 收缩压 ' + vitals.sys + ' mmHg';
+      return '复查末梢灌注与血压';
+    case 'hypox':
+      if (vitals.spo2 == null) return '脉氧无信号 · 核实呼吸与循环';
+      if (vitals.spo2 < 92) return '低氧 · SpO₂ ' + vitals.spo2 + '%';
+      return '复查氧合与呼吸';
+    case 'icp': return '复查意识、瞳孔与自主呼吸';
+    case 'liver': return '复查凝血与肝功能';
+    case 'acid':
+    case 'hypercapnia': return '复查呼吸与血气';
+    case 'hyperthermia': return '复测体温 · 评估降温效果';
+    case 'hypogly': return '复测床旁血糖';
+    case 'hyperosmol': return '复查意识、血糖与电解质';
+    default: return '复测生命体征';
+  }
+}
+
 function bedEmergencyLabel(patient) {
   if (!patient?.running) return '';
   if (E.isArrest(patient)) {
     if (patient.rhythm === 'vf') return '室颤';
     if (patient.rhythm === 'asystole') return '心静止';
-    if (patient.rhythm === 'pea') return '有组织心律伴循环恶化';
+    if (patient.rhythm === 'pea') return '有组织电活动 · 查中央脉搏';
     return '室速伴循环恶化';
   }
   const condition = patient.criticalCondition;
   if (!condition) return '';
   if (!isEDIntake(patient) && condition.reason) return condition.reason.split('（')[0];
-  return condition.phase === 'critical' ? '病情危急' : '病情恶化';
+  return (condition.phase === 'critical' ? '危急 · ' : '') + emergencyReassessment(patient, condition.id);
 }
 
 function bedEmergencyMessage(patient) {
@@ -2665,15 +2688,13 @@ function bedEmergencyMessage(patient) {
   if (E.isArrest(patient)) {
     if (patient.rhythm === 'vf') return '室颤！立即除颤';
     if (patient.rhythm === 'asystole') return '心静止，请立即复苏';
-    if (patient.rhythm === 'pea') return '有组织心电活动伴循环恶化，请立即检查中央脉搏';
+    if (patient.rhythm === 'pea') return '有组织心电活动，患者无反应，请立即检查中央脉搏';
     return '室速伴循环恶化，请在「检查 → 床旁查体」立即检查中央脉搏';
   }
   const condition = patient.criticalCondition;
   if (!condition) return '';
   if (!isEDIntake(patient)) return condition.message;
-  return condition.phase === 'critical'
-    ? '病情危急，请立即床旁评估与处置'
-    : '病情持续恶化，请尽快床旁复评';
+  return (condition.phase === 'critical' ? '危急，立即床旁评估：' : '请尽快床旁评估：') + emergencyReassessment(patient, condition.id);
 }
 
 function collectEmergencyAlerts() {
@@ -2851,7 +2872,7 @@ function pumpSound(ts, warnings, rPeak, inLobby) {
   for (const [i, bed] of beds.entries()) {
     const patient = bed.S;
     const bedIndex = beds.length > 1 ? i : undefined;
-    if (patient.rhythm === 'vf' || patient.rhythm === 'pulseless_vt') {
+    if (patient.rhythm === 'vf' || patient.rhythm === 'pulseless_vt' || patient.rhythm === 'pea') {
       if (ts >= (bed.nextVfAlarmAt ?? 0)) {
         SOUND.alarm(patient, bedIndex);
         bed.nextVfAlarmAt = ts + 1500;
@@ -4077,7 +4098,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.60.9';
+const APP_VERSION = '1.60.10';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -5161,6 +5182,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+{ v: '1.60.10', notes: ['新增泮托拉唑静滴与口服，抑酸治疗可辅助控制上消化道失血。修正药物联用与过量引发的抽搐。', '首诊床位预警显示可见异常或具体复评项目，N6 及以上报告页取消额外的血钾危急值提示。持续严重低灌注、低氧或氧输送不足可进展为无脉电活动，保留复苏窗口。'] },
   { v: '1.60.9', notes: ['N7 专科与罕见病例可合并一至两种伴病。部分高危表现限制伴病数量，无脉室速保留单病抢救。既有床位与会诊码按原版本重建。'] },
   { v: '1.60.8', notes: ['进行中的普通血液透析可在操作菜单提前终止。确认后按实际停机时间结束净化与超滤，本次开机费保留。'] },
   { v: '1.60.7', notes: ['菜单新增分项「出院规范」。停透后区分首个观察窗内的小幅肌酐回升与后续恶化。', '胰岛素储备不足时，感染与低灌注可驱动继发产酮。床旁血酮复查、酸碱变化和结算诊断使用相应的血酮负荷。'] },

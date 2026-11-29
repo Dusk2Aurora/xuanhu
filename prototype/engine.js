@@ -991,6 +991,11 @@ function restorePatient(S, saved = S) {
     if (saved.lactProd > baseline) S.lactProd = baseline;
   }
   S.lactateKineticsVersion = 1;
+  // 旧档仅保存总抽搐强度。无入院抽搐的病例可以恢复为药源性抽搐。
+  const hasPrimarySeizure = S.tags?.includes('seizure') || S.cas?.init?.seizure > 0;
+  const legacyDrugSeizure = hasPrimarySeizure ? 0 : S.seizure || 0;
+  const drugSeizure = Number.isFinite(saved.drugSeizure) ? saved.drugSeizure : legacyDrugSeizure;
+  S.drugSeizure = clamp(drugSeizure, 0, S.seizure || 0);
   restoreCoagulation(S, saved);
   restoreKetoneBurden(S);
   restoreDiagnosticReports(S);
@@ -1038,7 +1043,7 @@ function create(caseId, identity = IDENTITY) {
     coag: 1.0, coagulationKineticsVersion: 1, tox: { benzo: 0, op: 0, apap: 0 }, env: makeEnv(),
     tensionPTX: 0, bleedPressDep: 0, externalBleed: false, coHb: 0, vent: 0,
     ventFlow: VENT_DEFAULT_FLOW, ventRate: VENT_DEFAULT_RATE, ventFio2: null,
-    paced: 0, tamponade: 0, tca: 0, hematoma: 0, stemi: 0, seizure: 0,
+    paced: 0, tamponade: 0, tca: 0, hematoma: 0, stemi: 0, seizure: 0, drugSeizure: 0,
     addict: 0, lastOpioidAt: -1e9, withdraw: 0,
 
     /* ===== v0.3 新增状态量 ===== */
@@ -1199,7 +1204,14 @@ function applyDelta(S, key, d) {
     case 'arrhythmiaRisk': S._vfRisk = Math.max(0, (S._vfRisk || 0) + d); break;
     case 'wbc': S.wbc = clamp((S.wbc ?? 7) + d, 0.2, 120); break;
     case 'plt': S.plt = clamp((S.plt ?? 240) + d, 1, 1500); break;
-    case 'seizure': S.seizure = clamp((S.seizure || 0) + d, 0, 1); break;
+    case 'seizure': {
+      const previous = S.seizure || 0;
+      S.seizure = clamp(previous + d, 0, 1);
+      if (S.drugSeizure > 0 && d < 0) {
+        S.drugSeizure = previous > 0 ? Math.min(S.drugSeizure, previous) * (S.seizure / previous) : 0;
+      }
+      break;
+    }
     case 'estrogen': S.estrogenExo = clamp((S.estrogenExo || 0) + d, -1, 1.5); break;
     case 'testosterone': S.testosteroneExo = clamp((S.testosteroneExo || 0) + d, -1, 1.5); break;
     case 'coag': S.coag = clamp((S.coag || 1) + d, 0.05, 2.0); break;
@@ -1735,15 +1747,49 @@ function pumpActivity(pump, route, time) {
   return pump.activity * Math.exp(decay) + (pump.rate / route.d) * -Math.expm1(decay);
 }
 
+const INTERACTION_MIN_ACTIVITY = 0.02;
+
 function hasInteractionExposure(S, name) {
-  if (S.pk?.some(order => order.n === name && order.t <= S.t &&
-      (!order.infusionMinutes || infusionDeliveredMinutes(order) > 0) && S.t < drugCourseEndsAt(order))) return true;
-  return Object.entries(S.pumps || {}).some(([id, pump]) => {
+  let activity = 0;
+  for (const order of S.pk || []) {
+    if (order.n !== name || order.t > S.t || !(order.scale > 0) || S.t >= drugCourseEndsAt(order)) continue;
+    const elapsed = (S.t - order.t) / 60;
+    const lag = Math.max(0, order.onset || 0) * 0.35;
+    const ke = Math.LN2 / Math.max(1, order.dur / 4.5);
+    if (order.infusionMinutes) {
+      const delivered = infusionDeliveredMinutes(order);
+      if (delivered <= 0) continue;
+      // Keep the order-time warning while concentrations can still rise.
+      if (elapsed < lag + delivered) return true;
+      activity += order.scale * infusionActivity(elapsed - lag, order.infusionMinutes, ke, delivered);
+    } else {
+      if (elapsed < lag + Math.max(1, (order.onset || 1) * 0.8)) return true;
+      const response = BENZODIAZEPINES.has(order.id)
+        ? bolusActivity(order, S.t) : bolusEffectModifier(order, elapsed, lag, ke);
+      activity += order.scale * response;
+    }
+  }
+  for (const [id, pump] of Object.entries(S.pumps || {})) {
     const drug = root.SUBSTANCES.byId(id);
-    if (drug?.n !== name) return false;
+    if (drug?.n !== name) continue;
     const route = drug.routes.find(item => item.pumpHalfLife);
-    return route && (pump.rate > 0 || pumpActivity(pump, route, S.t) > 0.02);
-  });
+    if (!route) continue;
+    if (pump.rate > 0) return true;
+    activity += pumpActivity(pump, route, S.t);
+  }
+  return activity > INTERACTION_MIN_ACTIVITY;
+}
+
+function meetsInteractionConditions(S, interaction) {
+  const course = interaction.acetaminophenCourse;
+  if (!course) return true;
+  const dailyTotals = Array(course.days).fill(0);
+  for (const dose of S.given || []) {
+    if (dose.id !== 'acetaminophen' && dose.id !== 'paracetamol') continue;
+    const day = Math.floor((S.t - dose.t) / 86400);
+    if (day >= 0 && day < course.days && Number.isFinite(dose.d) && dose.d > 0) dailyTotals[day] += dose.d;
+  }
+  return dailyTotals.every(total => total >= course.dailyMg);
 }
 
 // 在开单时提示共同暴露。实际相互作用由 tick 根据浓度计算。
@@ -1755,7 +1801,7 @@ function logInteractionWarnings(S, name) {
     const key = [a, b].sort().join('|');
     if (S._ix?.[key]) continue;
     const other = name === a ? b : a;
-    if (!hasInteractionExposure(S, other)) continue;
+    if (!hasInteractionExposure(S, other) || !meetsInteractionConditions(S, interaction)) continue;
     (S._ix ||= {})[key] = 1;
     S.log.push([fmt(S.t), '相互作用：' + a + ' + ' + b + ' —— ' + note, 'warn']);
   }
@@ -1864,7 +1910,7 @@ function coagulation(S) {
     }
     const modifier = bolusEffectModifier(order, elapsed, lag, Math.LN2 / Math.max(1, order.dur / 4.5));
     if (order.id === 'alteplase') thrombolysis += (order.eff?.coag ?? 0) * pumpEffectScale(order.scale) * modifier;
-    else aspirin = Math.max(aspirin, order.scale * modifier);
+    else aspirin += order.scale * modifier;
   }
   const interaction = aspirin > 0 ? root.SUBSTANCES?.INTERACTIONS.find(isHeparinAspirinInteraction)?.eff.coag ?? 0 : 0;
   const heparinEffect = -0.35 * pumpEffectScale(heparin) + interaction * Math.min(1, aspirin, heparin);
@@ -2195,8 +2241,25 @@ function recordAdverseExposure(exposures, substance, activity) {
   exposures.set(substance, (exposures.get(substance) || 0) + activity);
 }
 
+const ADVERSE_EFFECT_RESPONSE_MINUTES = 8;
+const DRUG_SEIZURE_DECAY_MINUTES = 30;
+
+function advanceDrugSeizure(S, drive, minutes) {
+  if (!(S.drugSeizure > 0 || drive > 0)) return;
+  const severity = S.seizure || 0;
+  const previous = clamp(S.drugSeizure || 0, 0, severity);
+  const primary = severity - previous;
+  // 超过毒性阈值时加入发作驱动，药源性部分随模拟时间消退。
+  const lostFraction = -Math.expm1(-minutes / DRUG_SEIZURE_DECAY_MINUTES);
+  const input = drive * (DRUG_SEIZURE_DECAY_MINUTES / ADVERSE_EFFECT_RESPONSE_MINUTES) * lostFraction;
+  const remaining = clamp(previous * (1 - lostFraction) + input, 0, 1 - primary);
+  S.drugSeizure = drive === 0 && remaining < 0.001 ? 0 : remaining;
+  S.seizure = primary + S.drugSeizure;
+}
+
 function applyAdverseEffects(S, exposures, changes, minutes) {
-  const absorbed = 1 - Math.exp(-minutes / 8);
+  const absorbed = 1 - Math.exp(-minutes / ADVERSE_EFFECT_RESPONSE_MINUTES);
+  let seizureDrive = 0;
   for (const [substance, activity] of exposures) {
     const { threshold, eff } = substance.adverse;
     const excess = Math.max(0, activity - threshold);
@@ -2205,9 +2268,11 @@ function applyAdverseEffects(S, exposures, changes, minutes) {
     for (const [key, amount] of Object.entries(eff)) {
       const effect = amount * response;
       if (MOD_KEYS.includes(key)) changes[key] += effect;
+      else if (key === 'seizure' && effect > 0) seizureDrive += effect;
       else applyDelta(S, key, effect * absorbed);
     }
   }
+  advanceDrugSeizure(S, seizureDrive, minutes);
 }
 
 function ketoneProduction(S, insulinEffect) {
@@ -2303,7 +2368,7 @@ function give(S, drugId, dose, route, bill = true) {
       if (s.id === 'insulin' && !infusionMinutes) S.eff.insulin = Math.min(3.5, S.eff.insulin + d / 10);
       /* 苯二氮卓：终止癫痫发作（但也会压低意识——这是本病例的教学点） */
       if ((s.id === 'diazepam' || s.id === 'lorazepam' || s.id === 'midazolam') && (S.seizure || 0) > 0)
-        S.seizure = Math.max(0, (S.seizure || 0) - 0.55 * (d / 10));
+        applyDelta(S, 'seizure', -0.55 * (d / 10));
       /* 碳酸氢钠：三环类中毒的解毒机制（碱化血液 + 钠负荷，窄化 QRS） */
       if (s.id === 'bicarb' && !infusionMinutes && S.tca > 0) applyDelta(S, 'tca', -0.12 * scale);
       /* 儿茶酚胺的"在体"标记：供除颤成功率等旧逻辑使用（SVR 走 S.mod.svr 的乘法路径） */
@@ -2617,7 +2682,7 @@ function advancePhysiology(S, dtSec) {
   const dtMin = dtSec / 60;
   advanceCompressions(S, dtSec);
   const rhythmAtStepStart = S.rhythm;
-  const inAsystole = rhythmAtStepStart === 'asystole';
+  const nonShockableArrest = rhythmAtStepStart === 'asystole' || rhythmAtStepStart === 'pea';
   if (isArrest(S)) applyArrestPhysiology(S);
   const pleuralLoad = clamp(S.tensionPTX || 0, 0, 1);
   const thyroidDepression = clamp(S.myxedemaSeverity || 0, 0, 1);
@@ -2675,6 +2740,7 @@ function advancePhysiology(S, dtSec) {
    * 会一路叠加到封顶（例如每 15 min 追加多巴酚丁胺 → HR +60，肺水肿永远压不下来）。 */
   const drugMod = makeMod();
   let feverReduction = 0;
+  let clopidogrelDelta = 0;
   let opioidTone = 0;
   let arrestEpinephrine = 0;
   const opioidAntagonized = S.t < (S.naloxoneUntil || -1);
@@ -2758,7 +2824,7 @@ function advancePhysiology(S, dtSec) {
           } else applyDelta(S, key, delta);
         }
       }
-      concOf[p.n] = Math.max(concOf[p.n] || 0, p.scale * active);
+      concOf[p.n] = (concOf[p.n] || 0) + p.scale * active;
       recordAdverseExposure(adverseExposures, sub, p.scale * active);
       if (el > deliveredMinutes + p.dur * 1.8) S.pk.splice(i, 1);
       continue;
@@ -2773,13 +2839,13 @@ function advancePhysiology(S, dtSec) {
     // 纳洛酮通过专用拮抗状态起效；旧存档中的通用兴奋效应也不再叠加。
     if (p.id === 'naloxone' || (sub?.cls === '阿片' && opioidAntagonized)) continue;
     const cMod = BENZODIAZEPINES.has(p.id) ? bolusActivity(p, S.t) * benzoAvailable : bolusEffectModifier(p, el, lag, ke);
-    concOf[p.n] = Math.max(concOf[p.n] || 0, p.scale * cMod);
+    concOf[p.n] = (concOf[p.n] || 0) + p.scale * cMod;
     if (THYROID_THERAPY.has(p.id)) {
       const activity = (S.thyroidTherapyActivity[p.id] || 0) + p.scale * cMod;
       S.thyroidTherapyActivity[p.id] = clamp(activity, 0, 1);
     }
     if (p.id === 'levothyroxine') S.thyroidReplacement = Math.max(S.thyroidReplacement, p.scale * cMod);
-    if (inAsystole && p.id === 'epi' && p.route === '静推' && el <= p.dur) {
+    if (nonShockableArrest && p.id === 'epi' && p.route === '静推' && el <= p.dur) {
       arrestEpinephrine = Math.max(arrestEpinephrine, clamp(p.scale, 0, 1) * cMod);
     }
     /* 阿片类：记录当前最大的效应浓度（用于呼吸抑制深度） */
@@ -2815,10 +2881,16 @@ function advancePhysiology(S, dtSec) {
         /* 外源激素：按平台浓度在 30 分钟内累积到设定强度，之后维持（不是一次性注入） */
         applyDelta(S, key, p.eff[key] * p.scale * cMod * dtMin / 30);
       } else {
-        const response = key === 'coag' && p.id === 'clopidogrel' && S.clopidogrelResist ? 0.5 : 1;
-        applyDelta(S, key, p.eff[key] * p.scale * rate * dtMin * response);
+        const delta = p.eff[key] * p.scale * rate * dtMin;
+        if (key === 'coag' && p.id === 'clopidogrel') clopidogrelDelta += delta;
+        else applyDelta(S, key, delta);
       }
     }
+  }
+  // 奥美拉唑影响本步新活化的氯吡格雷，按两药实际暴露结算。
+  if (clopidogrelDelta) {
+    const activation = (S.clopidogrelResist ? 0.5 : 1) * (1 - 0.5 * clamp(concOf['奥美拉唑'] || 0, 0, 1));
+    applyDelta(S, 'coag', clopidogrelDelta * activation);
   }
   // 静滴首剂可触发室颤，后续生命体征按给药后的节律计算。
   const inArrest = isArrest(S);
@@ -2832,7 +2904,7 @@ function advancePhysiology(S, dtSec) {
         if (isHeparinAspirinInteraction(it)) continue;
         const key = it.a + '|' + it.b;
         const overlap = Math.min(1, concOf[it.a] || 0, concOf[it.b] || 0);
-        if (overlap <= 0.02) {
+        if (overlap <= INTERACTION_MIN_ACTIVITY || !meetsInteractionConditions(S, it)) {
           if (S._ixAcc) delete S._ixAcc[key];
           continue;
         }
@@ -3156,7 +3228,11 @@ function advancePhysiology(S, dtSec) {
        （替代原来 S.hb -= bleedRate*22*dtMin 的即时贫血） */
     /* 出血受血压调制：MAP 越高出得越快 */
     const clotting = coagulation(S) * (1 - 0.045 * coolingDepth);
-    const lost = S.bleedRate * pressF * dtMin / clamp(clotting, 0.15, 2.5);  // L
+    // 抑酸只给上消化道出血有限的血凝块保护，保留内镜止血指征。
+    const acidSuppression = clamp((concOf['泮托拉唑'] || 0) + (concOf['奥美拉唑'] || 0) + (S.eff.ppi || 0), 0, 1);
+    const upperGiRate = Math.min(S.bleedingSites?.bleed || 0, S.bleedRate);
+    const effectiveRate = S.bleedRate - 0.2 * upperGiRate * acidSuppression;
+    const lost = effectiveRate * pressF * dtMin / clamp(clotting, 0.15, 2.5);  // L
     const conc = S.rbcMass / Math.max(0.5, S.vol);        // g/L
     S.rbcMass = Math.max(20, S.rbcMass - lost * conc);
     S.vol = clamp(S.vol - lost, 1.5, 7.8);
@@ -3352,7 +3428,7 @@ function advancePhysiology(S, dtSec) {
 
   /* ---------- 17. 心律 ---------- */
   if (S.rhythm === rhythmAtStepStart) evaluateRhythm(S, dtMin);
-  if (inAsystole) evaluateAsystole(S, dtMin, nativeSv, arrestEpinephrine);
+  if (nonShockableArrest) evaluateNonShockableArrest(S, dtMin, nativeSv, arrestEpinephrine);
   CARDIAC_EMERGENCIES?.advance(S, dtSec, { bp, drugActivity, infusionProgress, restoreSinusRhythm, triggerPulselessVt, refreshCardiacCirculation, fmt });
   ADVANCED.monitor(S);
   if (temperatureDevice === 'aorticBypass') ADVANCED.trackAorticStability(S, aorticPerfusionStable(S));
@@ -3589,7 +3665,7 @@ function advanceCriticalCondition(S, dtSec) {
       }
       S.arrestStablePerfusionSeconds = 0;
       S.arrestLowPerfusionSeconds = Math.min(ARREST_RESPONSE_SECONDS, S.arrestLowPerfusionSeconds + arrestSeconds);
-      const arrestFatal = ins.dysoxia > 12 || (S.rhythm === 'asystole' && S.asystoleInsult > 4);
+      const arrestFatal = ins.dysoxia > 12 || (['pea', 'asystole'].includes(S.rhythm) && S.asystoleInsult > 4);
       if (arrestFatal && S.arrestLowPerfusionSeconds + 1e-7 >= ARREST_RESPONSE_SECONDS) {
         endCase(S, 'death', '心脏骤停，复苏失败', { underlyingCause: S.arrestUnderlyingCause });
       }
@@ -3635,7 +3711,9 @@ function advanceCriticalCondition(S, dtSec) {
     const deadline = critical ? course.deadline : null;
     const reason = critical ? TERMINAL_CONDITIONS[id] : label;
     if (deadline != null && S.t + 1e-7 >= deadline) {
-      endCase(S, 'death', reason, { underlyingCause: deathUnderlyingCause(S, id) });
+      const collapse = id === 'icp' ? ['shock', 'hypox', 'dysoxia'].find(key => terminalPhysiology[key]) : id;
+      if (collapse) triggerTerminalPea(S, collapse);
+      else endCase(S, 'death', reason, { underlyingCause: deathUnderlyingCause(S, id) });
       return;
     }
     if (!current || (deadline ?? Infinity) < (current.deadline ?? Infinity)) {
@@ -3644,6 +3722,18 @@ function advanceCriticalCondition(S, dtSec) {
     }
   }
   S.criticalCondition = current;
+}
+
+function triggerTerminalPea(S, mechanism) {
+  const cause = deathUnderlyingCause(S, mechanism) || TERMINAL_CONDITIONS[mechanism];
+  S.rhythm = 'pea';
+  S.arrests = (S.arrests || 0) + 1;
+  S.asystoleInsult = 0;
+  S.roscMin = 0;
+  if (!S.cprUnnecessary) stopCompressions(S);
+  applyArrestPhysiology(S);
+  S.arrestUnderlyingCause = cause;
+  note(S, 'pea', '监护出现缓慢有组织电活动，患者无反应且无正常呼吸，请立即检查中央脉搏。', 'crit', true);
 }
 
 function applyArrestPhysiology(S) {
@@ -3657,7 +3747,8 @@ function applyArrestPhysiology(S) {
   S.criticalCondition = null;
   if (S.sv > 0) S.preArrestSv = S.sv;
   if (S.rhythm === 'asystole' && S.asystoleAt == null) S.asystoleAt = S.t;
-  S.hr = S.rhythm === 'pulseless_vt' ? (CARDIAC_EMERGENCIES?.rate(S) ?? 190) : 0;
+  if (S.rhythm === 'pea') S.hr = Math.round(40 - 15 * clamp((S.arrestLowPerfusionSeconds || 0) / 60, 0, 1));
+  else S.hr = S.rhythm === 'pulseless_vt' ? (CARDIAC_EMERGENCIES?.rate(S) ?? 190) : 0;
   S.sv = 0;
   S.gcs = 3;
   S.spontaneousRr = 0;
@@ -3709,12 +3800,12 @@ function triggerPulselessVt(S) {
   note(S, 'pulseless_vt', '宽 QRS 心动过速持续，患者失去意识且无正常呼吸；立即复评中央脉搏。', 'crit');
 }
 
-function evaluateAsystole(S, dtMin, nativeSv, epinephrine) {
+function evaluateNonShockableArrest(S, dtMin, nativeSv, epinephrine) {
   /* 游戏复苏模型：按压延缓损伤，充分氧输送和静推肾上腺素生效后，
      可逆因素缓解才能恢复自主循环。阈值与时间尺度属于模拟规则。 */
   const supported = S.co >= 0.8 && S.map >= 20 && S.do2 >= 0.30 * S.do2Crit;
   const adequateEcpr = circuitFlowVA(S) >= ECPR_FLOW && S.map >= 45 && S.do2 >= 0.80 * S.do2Crit;
-  const prior = S.asystoleInsult ?? Math.max(0, (S.t - S.asystoleAt) / 60 - dtMin);
+  const prior = S.asystoleInsult ?? Math.max(0, (S.t - (S.asystoleAt ?? S.arrestStartedAt)) / 60 - dtMin);
   S.asystoleInsult = prior + dtMin * (adequateEcpr ? 0 : supported ? 0.25 : 1);
   const potassiumStable = S.k >= 2.6 && (S.k <= 7.4 || S.t < S.caProtectUntil);
   const reversibleFactorsControlled = potassiumStable && nativeSv >= 20 && S.sao2 >= 0.85
@@ -3725,6 +3816,11 @@ function evaluateAsystole(S, dtMin, nativeSv, epinephrine) {
   if (S.asystoleInsult <= 4 && S.roscMin >= 0.5) {
     restoreSinusRhythm(S, nativeSv);
     note(S, 'rosc', '复苏后恢复自主循环', 'good');
+  } else if (S.rhythm === 'pea' && !supported && S.asystoleInsult >= 1) {
+    S.rhythm = 'asystole';
+    S.asystoleAt = S.t;
+    applyArrestPhysiology(S);
+    note(S, 'asystole', '持续无有效灌注，缓慢电活动消失，转为心静止', 'crit');
   }
 }
 
@@ -3797,7 +3893,7 @@ function restoreCardiorespiratory(S, saved) {
     if (hasArrestTime) S.arrestStartedAt = saved.arrestStartedAt;
     else {
       const arrestEvent = (saved.events || []).findLast(event =>
-        (event.id === 'vf' || event.id === 'pulseless_vt') && Number.isFinite(event.t) &&
+        (event.id === 'vf' || event.id === 'pulseless_vt' || event.id === 'pea') && Number.isFinite(event.t) &&
         event.t >= (priorRosc ?? 0) && event.t <= rhythmStartedAt);
       const admittedInArrest = priorRosc == null && S.cas?.init?.rhythm && isArrest(S.cas.init);
       // 旧档的 VF 计时按按压灌注折算，仅作为该次骤停经过时长的下界。
@@ -3892,7 +3988,7 @@ function triggerVf(S, message = '室颤！立即除颤') {
 }
 
 function note(S, id, msg, lvl, newOccurrence = false) {
-  const monitorEvent = id === 'vf' || id === 'asystole' || id === 'rosc' || id === 'pulseless_vt' || id === 'arrest-perfusion-relapsed';
+  const monitorEvent = id === 'vf' || id === 'pea' || id === 'asystole' || id === 'rosc' || id === 'pulseless_vt' || id === 'arrest-perfusion-relapsed';
   if (!newOccurrence && !monitorEvent && S.events.some(e => e.id === id && S.t - e.t < 600)) return;
   S.events.push({ id, t: S.t, msg, lvl: lvl || 'info' });
   S.log.push([fmt(S.t), msg, lvl === 'crit' || lvl === 'bad' ? 'bad' : 'warn', S.t, null, monitorEvent]);

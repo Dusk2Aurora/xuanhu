@@ -463,10 +463,19 @@ async function testEmergencyAlerts(browser) {
 
         await page.locator('#bedBar').click();
         const bed = page.locator('#sheet.on').getByRole('button', { name: /床位 2/ });
-        assert.ok((await bed.innerText()).includes('病情危急'));
+        assert.match(await bed.innerText(), /危急 · (复查末梢灌注与血压|低血压 · 收缩压)/);
         assert.ok(!(await bed.innerText()).includes('请立即'));
         await bed.click();
-        assert.equal(await page.locator('#bedEmergency').innerText(), '病情危急');
+        assert.match(await page.locator('#bedEmergency').innerText(), /危急 · (复查末梢灌注与血压|低血压 · 收缩压)/);
+        await page.evaluate(() => {
+          const patient = window.__LIFE_GAME.S;
+          patient.diff = 7;
+          if (patient.intake) patient.intake.difficulty = 7;
+          window.emergencyFixture = { id: 'hypogly', phase: 'warning', since: 31, reason: '持续严重低血糖', message: '持续严重低血糖' };
+          window.advanceSimulation(420);
+        });
+        assert.equal(await page.locator('#bedEmergency').innerText(), '复测床旁血糖');
+        assert.match((await state(page)).toast, /复测床旁血糖/);
         await page.evaluate(() => {
           window.emergencyFixture = null;
           window.advanceSimulation(420);
@@ -483,7 +492,7 @@ async function testArrestRhythmChange(browser) {
       window.__LIFE_GAME.beds[1].S.rhythm = 'pea';
       window.advanceSimulation(420);
     });
-    assert.match((await state(page)).toast, /床位 2：有组织心电活动伴循环恶化/);
+    assert.match((await state(page)).toast, /床位 2：有组织心电活动，患者无反应，请立即检查中央脉搏/);
     await page.locator('#ff').click();
     await page.evaluate(() => {
       window.__LIFE_GAME.beds[1].S.rhythm = 'vf';

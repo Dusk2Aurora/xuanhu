@@ -170,6 +170,40 @@ async function checkPresentationWarmup(page) {
   }
 }
 
+async function checkPotassiumReport(page) {
+  for (const difficulty of [5, 6, 7]) {
+    await page.evaluate(diff => {
+      window.__LIFE_GAME.startCase({ id: 'report-visibility', name: '报告验证', diff, tags: [], goals: [],
+        init: { ...window.CASEGEN.BASE, k: 7.3 } }, true);
+    }, difficulty);
+    await page.locator('#admissionIntro').click();
+    const openReport = () => page.locator('#btnBlood').click();
+    const closeReport = () => page.locator('#detailX').click();
+    await openReport();
+    if (difficulty >= 6) assert.equal(await page.locator('#dWarn').isVisible(), false);
+    await closeReport();
+    await page.evaluate(() => {
+      const { S, E } = window.__LIFE_GAME;
+      S.k = 7.3;
+      E.orderTest(S, 'poct_abg');
+    });
+    await openReport();
+    assert.match(await page.locator('#dKv').innerText(), /待回报/);
+    if (difficulty >= 6) assert.equal(await page.locator('#dWarn').isVisible(), false);
+    await closeReport();
+    await page.evaluate(() => {
+      const { S, E } = window.__LIFE_GAME;
+      S.t = S.tests.poct_abg.readyAt;
+      E.pollTests(S);
+    });
+    await openReport();
+    assert.equal(await page.locator('#dWarn').isVisible(), difficulty === 5);
+    await page.locator('#dKv summary').first().click();
+    assert.match(await page.locator('#dKv').innerText(), /7\.3/);
+    await closeReport();
+  }
+}
+
 async function main() {
   const browser = await launchBrowser();
   try {
@@ -297,6 +331,7 @@ async function main() {
     assert.equal(await score.getByRole('row', { name: /带教扣分/ }).count(), 0);
     assert.match(await page.locator('.case-review-log').innerText(), /误用非同步电击.*扣 5 分/);
     await checkSpecialtyIntake(page);
+    await checkPotassiumReport(page);
     assert.deepEqual(errors, []);
     console.log('Presentation warmup, emergency intake, report reload, action deductions and specialty handoff passed.');
   } finally {

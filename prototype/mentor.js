@@ -86,10 +86,10 @@ const RULES = {
       c:'血压勉强够做内镜了',
       d:'止血才是根治',
       s:'急诊内镜止血（需要血压支撑）' },
-    { id:'ppi', when: S => S.eff.ppi < 0.3 && !(S.pk || []).some(p => p.id === 'omeprazole' && p.scale > 0 && S.t - p.t <= p.dur * 60),
+    { id:'ppi', when: S => S.eff.ppi < 0.3 && !(S.pk || []).some(p => ['omeprazole', 'pantoprazole'].includes(p.id) && p.scale > 0 && p.stoppedAt !== p.t && S.t - p.t <= p.dur * 60),
       c:'抑酸能稳定血凝块',
       d:'基础用药别漏',
-      s:'在药物中查看奥美拉唑，并继续评估出血来源' },
+      s:'可选泮托拉唑或奥美拉唑，并继续评估出血来源' },
   ],
   sepsis: [
     { id:'fluid', when: S => S.vol < 4.1 || S.map < 65,

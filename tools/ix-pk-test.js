@@ -97,8 +97,9 @@ const ok = (name, cond, detail) => { if (cond) { pass++; } else { fail++; consol
   ok('同时给药 → 记一条相互作用', n === 1, `记录 ${n} 条`);
 }
 
-// 全目录逐对核对两种开单顺序、连续暴露去重与疗程结束后再次开单。
-for (const { a, b, note } of globalThis.SUBSTANCES.INTERACTIONS) {
+// 普通规则逐对核对两种开单顺序、连续暴露去重与疗程结束后再次开单。
+for (const { a, b, note, acetaminophenCourse } of globalThis.SUBSTANCES.INTERACTIONS) {
+  if (acetaminophenCourse) continue;
   const find = name => globalThis.SUBSTANCES.ALL.find(item => item.n === name).id;
   for (const [first, second] of [[find(a), find(b)], [find(b), find(a)]]) {
     const S = E.create({ id: 'repeat-interaction', init: { ...CASEGEN.BASE } });
@@ -112,6 +113,81 @@ for (const { a, b, note } of globalThis.SUBSTANCES.INTERACTIONS) {
     E.tick(S, 1);
     giveBoth();
     ok(a + '+' + b + ' 第二段合用重新提示', warnings() === 2);
+  }
+}
+
+// 同一总量拆单后仍形成同等共同暴露。
+{
+  const spec = { id: 'split-interaction-dose', init: { ...CASEGEN.BASE } };
+  const whole = E.create(spec), split = E.create(spec);
+  for (const S of [whole, split]) E.give(S, 'captopril', 25);
+  E.give(whole, 'spironolactone', 20);
+  E.give(split, 'spironolactone', 10);
+  E.give(split, 'spironolactone', 10);
+  for (let i = 0; i < 45; i++) for (const S of [whole, split]) E.tick(S, 60);
+  const key = '卡托普利|螺内酯';
+  ok('口服药拆单后的重叠暴露和血钾变化相同', whole._ixAcc?.[key] > 0 &&
+    Math.abs(whole._ixAcc[key] - split._ixAcc?.[key]) < 1e-9 && Math.abs(whole.k - split.k) < 1e-9);
+
+  const states = [E.create(spec), E.create(spec), E.create(spec), E.create(spec)];
+  for (const [i, S] of states.entries()) {
+    if (i < 2) E.give(S, 'metoprolol', 5, '静推');
+    if (i % 2 === 0) E.give(S, 'amiodarone', 150, '静滴');
+    else for (let n = 0; n < 2; n++) E.give(S, 'amiodarone', 75, '静滴');
+    for (let n = 0; n < 10; n++) E.tick(S, 60);
+  }
+  const [together, togetherSplit, drugOnly, drugOnlySplit] = states.map(S => S.mod.hr);
+  ok('输注拆为两单时保留相同的联合降心率幅度', together < drugOnly &&
+    Math.abs((together - drugOnly) - (togetherSplit - drugOnlySplit)) < 1e-9);
+
+  const heparinWhole = E.create(spec), heparinSplit = E.create(spec);
+  for (const S of [heparinWhole, heparinSplit]) E.give(S, 'heparin', 5000, '静推');
+  E.give(heparinWhole, 'aspirin', 300);
+  E.give(heparinSplit, 'aspirin', 150);
+  E.give(heparinSplit, 'aspirin', 150);
+  for (let i = 0; i < 25; i++) for (const S of [heparinWhole, heparinSplit]) E.tick(S, 60);
+  ok('肝素合用阿司匹林拆单时保留相同的凝血效应',
+    Math.abs(E.coagulation(heparinWhole) - E.coagulation(heparinSplit)) < 1e-9);
+}
+
+{
+  const S = E.create({ id: 'stopped-infusion-reexposure', init: { ...CASEGEN.BASE } });
+  const warnings = () => S.log.filter(entry => entry[1].startsWith('相互作用：')).length;
+  E.give(S, 'amiodarone', 150, '静滴');
+  E.give(S, 'metoprolol', 5, '静推');
+  E.tick(S, 60);
+  E.stopInfusion(S, S.pk[0]);
+  for (let minute = 0; minute < 35; minute++) E.tick(S, 60);
+  ok('停输残余暴露消退后可重新提示', warnings() === 1 &&
+    E.give(S, 'amiodarone', 150, '静滴') === 150 && warnings() === 2);
+  E.give(S, 'metoprolol', 5, '静推');
+  ok('新的共同暴露只提示一次', warnings() === 2);
+}
+
+{
+  const spec = { id: 'sustained-acetaminophen-interaction', init: { ...CASEGEN.BASE } };
+  const warfarinOnly = E.create(spec);
+  E.give(warfarinOnly, 'warfarin');
+  for (let i = 0; i < 160; i++) E.tick(warfarinOnly, 60);
+  for (const [label, doses, intervalHours, qualified] of [
+    ['单次常规剂量', 1, 6, false], ['一天集中给药', 12, 2, false], ['连续两天达到每日剂量', 8, 6, false],
+    ['连续三天达到每日剂量', 12, 6, true],
+  ]) {
+    for (const warfarinFirst of [true, false]) {
+      const S = E.create(spec);
+      for (let i = 0; i < doses - 1; i++) {
+        S.t = i * intervalHours * 3600;
+        E.give(S, 'acetaminophen');
+      }
+      S.t = (doses - 1) * intervalHours * 3600;
+      const drugs = warfarinFirst ? ['warfarin', 'acetaminophen'] : ['acetaminophen', 'warfarin'];
+      for (const id of drugs) E.give(S, id);
+      for (let i = 0; i < 160; i++) E.tick(S, 60);
+      const warnings = S.log.filter(entry => entry[1].startsWith('相互作用：')).length;
+      ok(label + ' 的两种开单顺序符合对乙酰氨基酚门槛', qualified
+        ? warnings === 1 && S.coag < warfarinOnly.coag - 0.05
+        : warnings === 0 && Math.abs(warfarinOnly.coag - S.coag) < 1e-9);
+    }
   }
 }
 

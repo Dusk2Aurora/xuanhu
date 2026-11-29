@@ -159,6 +159,7 @@ const DRUGS = [
   ['metformin','二甲双胍',     '降糖',     500,'mg',     10, { r:'口服', on:60, du:360, e:{k:0, glu:-2.2}, note:'减少肝糖输出，用于 2 型糖尿病。' }],
   ['octreotide','奥曲肽',      '抑酸',     50, 'μg',     120,{ clinicalNote:'食管胃底静脉曲张出血的针对性止血效果。' }],
   ['omeprazole','奥美拉唑',    '抑酸',     80, 'mg',     35, { note:'质子泵抑制剂；可减弱氯吡格雷作用。' }],
+  ['pantoprazole','泮托拉唑',  '抑酸',     40, 'mg',     35, { note:'抑制胃酸分泌，辅助稳定上消化道血凝块。' }],
   ['famotidine','法莫替丁',    '抑酸',     20, 'mg',     12, { note:'阻断 H₂ 受体，减少胃酸分泌。' }],
   ['proglumide','丙谷胺',      '抑酸',     200,'mg',     8,  { r:'口服', note:'经胃泌素受体减少胃酸分泌。' }],
 
@@ -335,10 +336,13 @@ const VIRUS_CELL = [
  */
 const INTERACTIONS = [
   { a:'华法林', b:'左氧氟沙星', sev:'major', eff:{ coag:-0.14 }, note:'喹诺酮增强抗凝作用' },
-  { a:'华法林', b:'对乙酰氨基酚', sev:'minor', eff:{ coag:-0.08 }, note:'长期大剂量对乙酰氨基酚可升高 INR' },
+  // Repeated-dose threshold supported by the day-three INR rise in PMID 21191575.
+  { a:'华法林', b:'对乙酰氨基酚', sev:'minor', eff:{ coag:-0.08 }, acetaminophenCourse:{ dailyMg:2000, days:3 },
+    note:'连续多日较大剂量对乙酰氨基酚可升高 INR' },
   { a:'地高辛', b:'维拉帕米', sev:'major', eff:{ hr:-10, k:0.15 }, note:'维拉帕米升高地高辛浓度，可致中毒' },
   { a:'地高辛', b:'呋塞米', sev:'major', eff:{ k:-0.35, hr:-8 }, note:'利尿致低钾，地高辛毒性增强' },
-  { a:'氯吡格雷', b:'奥美拉唑', sev:'major', eff:{ coag:0.055 }, note:'奥美拉唑减少氯吡格雷活化' },
+  { a:'氯吡格雷', b:'奥美拉唑', sev:'major', eff:{}, note:'奥美拉唑减少氯吡格雷活化' },
+  { a:'华法林', b:'泮托拉唑', sev:'minor', eff:{}, note:'已有 INR 升高报告，合用期间复查 INR 并留意出血' },
   { a:'卡托普利', b:'布洛芬', sev:'major', eff:{ cr:40, svr:+0.35 }, note:'NSAID 削弱降压效果，增加肾损伤风险' },
   { a:'卡托普利', b:'螺内酯', sev:'major', eff:{ k:0.45 }, note:'ACEI + 保钾利尿，高钾风险' },
   { a:'碳酸锂', b:'呋塞米', sev:'major', eff:{ gcs:-2 }, note:'利尿和容量不足可促使锂蓄积' },
@@ -404,6 +408,7 @@ const ROUTE_MAP = {
   nitroglycerin:[{ r:'舌下', d:0.5,on:2,  du:30  }, { r:'泵入', d:5,  on:2,  du:120, infusionMinutes:30 }],
   dexamethasone:[{ r:'静推', d:8,  on:30, du:300 }, { r:'口服', d:8,  on:45, du:360 }],
   omeprazole: [{ r:'静推', d:80, on:15, du:360 }, { r:'口服', d:40, on:60, du:480 }],
+  pantoprazole: [{ r:'静滴', d:40, on:15, du:360, infusionMinutes:15 }, { r:'口服', d:40, on:60, du:480 }],
   labetalol: [{ r:'静推', d:10, on:4, du:180 }, { r:'口服', d:100, on:90, du:480 }],
   ranitidine: null,
   acetaminophen:[{ r:'口服', d:500,on:30, du:240 }, { r:'栓剂', d:500,on:20, du:240 }],

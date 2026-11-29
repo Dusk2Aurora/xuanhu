@@ -38,6 +38,10 @@ async function main() {
     await page.getByRole('button', { name: '返回药物列表' }).click();
     assert.ok(await atropine.isVisible());
 
+    await search.fill('泮托拉唑');
+    await catalog.locator('[data-id="pantoprazole"]').click();
+    assert.match(await page.locator('#dGo').innerText(), /静滴.*40\s*mg.*15\s*分钟/);
+    await page.getByRole('button', { name: '返回药物列表' }).click();
     await search.fill('罗氏芬');
     assert.equal(await catalog.locator('button.drow').count(), 1);
     assert.ok(await catalog.locator('[data-id="ceftriaxone"]').isVisible());

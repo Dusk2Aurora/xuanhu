@@ -64,7 +64,7 @@ const flat = trace(0, 16, { rhythm: 'asystole' });
 assert.equal(flat.beats.length, 0);
 assert.ok(flat.strip.every(v => v === 0));
 
-for (const [rhythm, hr] of [['af', 146], ['avnrt', 179], ['complete_block', 38], ['monomorphic_vt', 176], ['pulseless_vt', 176]]) {
+for (const [rhythm, hr] of [['af', 146], ['avnrt', 179], ['complete_block', 38], ['pea', 40], ['monomorphic_vt', 176], ['pulseless_vt', 176]]) {
   const { beats, strip } = trace(hr, 4, { rhythm });
   const peaks = strip.filter((v, i) => v > 0.65 && v > strip[i - 1] && v >= strip[i + 1]);
   assert.ok(beats.length >= 3, `${rhythm}: ventricular tracing has no QRS tones`);

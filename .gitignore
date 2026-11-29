@@ -19,3 +19,6 @@ tools/.netlify-token
 # 系统
 .DS_Store
 Thumbs.db
+
+# 本地维护交接（仓库根目录）
+/本地维护入口.md

@@ -39,6 +39,21 @@ function bump(t, centre, width) {
   return Math.abs(z) > 4 ? 0 : Math.exp(-0.5 * z * z);
 }
 
+function canReadStSegment({ rhythm, paced }) {
+  return !(rhythm === 'complete_block' && paced) && !['vf', 'asystole', 'pea', 'monomorphic_vt', 'pulseless_vt'].includes(rhythm);
+}
+
+function lowPotassiumEffect(k) {
+  return unit((3.5 - (k ?? 4)) / 1.2);
+}
+
+// Effusion attenuates the signal. A large effusion can also alternate QRS amplitude.
+function effusionGain(load, beat) {
+  const attenuation = 0.48 * unit(((load || 0) - 0.2) / 0.65);
+  const alternation = 0.20 * unit(((load || 0) - 0.6) / 0.30);
+  return 1 - attenuation - (beat % 2) * alternation;
+}
+
 function sinus(phase, rr, patient) {
   const sinceR = phase * rr, untilR = sinceR - rr;
   const nearR = phase < 0.5 ? sinceR : untilR;
@@ -46,9 +61,11 @@ function sinus(phase, rr, patient) {
   const paced = rhythm === 'complete_block' && patient.paced;
   const potassium = patient.k ?? 4;
   const highK = unit((potassium - 5.5) / 2.6);
+  const lowK = lowPotassiumEffect(potassium);
+  const digoxin = unit(patient.digoxinLoad || 0);
   const wide = unit(Math.max(patient.qrsWide || 0, patient.tca || 0, paced ? 0.9 : 0, (potassium - 6.2) / 2.6));
   const qrs = 1 + 1.6 * wide;
-  const pr = Math.min(0.16 + 0.045 * highK, 0.38 * rr);
+  const pr = Math.min(0.16 + 0.045 * highK + 0.09 * digoxin, 0.38 * rr);
   const rateScale = Math.sqrt(rr);
   const normalTCentre = Math.min(0.28 * rateScale, 0.52 * rr);
   const tCentre = Math.min(normalTCentre + qtShift(patient.ca, patient.traits?.some(t => t.id === 'long_qt')) * rateScale, 0.62 * rr);
@@ -56,12 +73,16 @@ function sinus(phase, rr, patient) {
   const q = -0.13 * bump(nearR, -0.021 * qrs, 0.006 * qrs);
   const r = (1 - 0.20 * wide) * bump(nearR, 0, 0.011 * qrs);
   const s = -0.24 * bump(nearR, 0.027 * qrs, 0.009 * qrs);
-  const t = (0.28 + 0.34 * highK) * bump(sinceR, tCentre, Math.min(0.052 - 0.025 * highK, 0.095 * rr));
-  const stDeviation = 0.21 * unit(patient.stemi || 0) - 0.34 * unit(patient.coronaryIschemia || 0);
+  const t = (0.28 + 0.34 * highK - 0.24 * lowK) * bump(sinceR, tCentre, Math.min(0.052 - 0.025 * highK, 0.095 * rr));
+  const u = 0.22 * lowK * bump(sinceR, tCentre + Math.min(0.15 * rateScale, 0.17 * rr), Math.min(0.037, 0.06 * rr));
+  const coronarySt = !patient.reperfused && canReadStSegment(patient)
+    ? 0.21 * unit(patient.stemi || 0) - 0.34 * unit(patient.coronaryIschemia || 0) : 0;
+  const stDeviation = coronarySt - 0.12 * lowK;
   const st = stDeviation * unit((sinceR - 0.038 * qrs) / 0.025) *
     unit((tCentre - sinceR) / 0.045);
   const pacingSpike = paced ? 0.45 * bump(nearR, -0.055, 0.0025) : 0;
-  return p + q + r + s + t + st + pacingSpike;
+  const digitalisSt = -0.17 * digoxin * bump(sinceR, tCentre * 0.58, tCentre * 0.22);
+  return p + q + r + s + t + u + st + digitalisSt + pacingSpike;
 }
 
 function fibrillation(t) {
@@ -119,6 +140,7 @@ class EcgMonitor {
     if (patient.rhythm !== this.rhythm) {
       this.phase = 0.6;
       this.beatIndex = 0;
+      this.ventricularBeat = 0;
       this.rhythm = patient.rhythm;
     }
     const rr = patient.hr > 0 ? 60 / patient.hr : 0;
@@ -134,6 +156,7 @@ class EcgMonitor {
         if (this.phase >= 1) {
           this.phase -= 1;
           rPeak = true;
+          this.ventricularBeat++;
           if (this.rhythm === 'af') {
             this.beatIndex = (this.beatIndex + 1) % AF_INTERVALS.length;
             const nextInterval = rr * AF_INTERVALS[this.beatIndex];
@@ -141,7 +164,9 @@ class EcgMonitor {
             interval = nextInterval;
           }
         }
-        voltage = ventricularWave(this.phase, interval, patient, this.lastSample / 1000);
+        // The samples just before and after R belong to the same complex.
+        const beat = this.ventricularBeat + (this.phase >= 0.5 ? 1 : 0);
+        voltage = ventricularWave(this.phase, interval, patient, this.lastSample / 1000) * effusionGain(patient.tamponade, beat);
       }
       this.samples[this.write] = voltage;
       this.write = (this.write + 1) % SAMPLES;
@@ -180,7 +205,7 @@ class EcgMonitor {
   }
 }
 root.EcgMonitor = EcgMonitor;
-const API = { calciumQtShift, qtShift, rhythmLabel, monitorRhythmLabel };
+const API = { calciumQtShift, qtShift, rhythmLabel, monitorRhythmLabel, canReadStSegment, lowPotassiumEffect, effusionGain };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 root.LIFE_ECG = API;
 })(globalThis);

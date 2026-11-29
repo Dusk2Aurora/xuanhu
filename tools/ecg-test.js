@@ -24,6 +24,18 @@ for (const hr of [42, 60, 120, 180]) {
 }
 
 const normal = trace(60, 4).strip;
+const baselineBeat = normal.findIndex((v, i) => v > 0.9 && v > normal[i - 1] && v >= normal[i + 1]);
+const lowK = trace(60, 4, { k: 2.3 });
+assert.ok(lowK.strip[baselineBeat + 70] < normal[baselineBeat + 70] - 0.15, 'T wave flattens');
+assert.ok(lowK.strip[baselineBeat + 108] > normal[baselineBeat + 108] + 0.15, 'U wave follows T');
+const digoxin = trace(60, 4, { digoxinLoad: 1 });
+assert.ok(digoxin.strip[baselineBeat + 40] < normal[baselineBeat + 40] - 0.1, 'Depressed digitalis ST');
+const effusion = trace(60, 4, { tamponade: 0.9 });
+const amplitudes = [0, 250, 500].map(offset => effusion.strip[baselineBeat + offset]);
+assert.ok(Math.max(...amplitudes) < 0.6 && Math.abs(amplitudes[0] - amplitudes[1]) > 0.15);
+assert.equal(amplitudes[0], amplitudes[2]);
+for (const result of [effusion, digoxin, lowK]) assert.deepEqual(result.beats, trace(60, 4).beats);
+assert.deepEqual(trace(60, 4, { stemi: 0.13, reperfused: true }).strip, normal);
 const highK = trace(60, 4, { k: 8 }).strip;
 assert.ok(highK.filter(v => v > 0.45).length > normal.filter(v => v > 0.45).length);
 

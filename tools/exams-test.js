@@ -197,6 +197,21 @@ for (const [module, test, pattern] of [
 }
 
 /* 心电图和床旁所见反映检查当时的状态，各自留档。 */
+for (const [field, initial, recovered, finding] of [
+  ['k', 2.4, 4.1, /U 波/],
+  ['tamponade', 0.85, 0.15, /电交替/],
+  ['digoxinLoad', 0.9, 0.1, /下凹样/],
+]) {
+  const S = healthy();
+  S[field] = initial;
+  E.orderTest(S, 'ecg');
+  S[field] = recovered;
+  const first = finish(S, 'ecg');
+  assert.match(reportText(first), finding);
+  assert.doesNotMatch(reportText(finish(S, 'ecg')), finding);
+  assert.deepEqual(E.getReport(restore(S), first.id), first);
+}
+
 for (const [ca, qt, sign] of [
   [0.75, /QT 间期.*延长/, /手足痉挛/],
   [1.80, /QT 间期.*缩短/, /抗阻力量减弱/],

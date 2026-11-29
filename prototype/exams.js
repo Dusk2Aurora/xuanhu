@@ -282,14 +282,12 @@ function labRows(type, sample, fields = TESTS[type].fields) {
   return rows;
 }
 
-function canReadStSegment({ rhythm, paced }) {
-  return !paced && !['vf', 'asystole', 'pea', 'monomorphic_vt', 'pulseless_vt'].includes(rhythm);
-}
+const { canReadStSegment } = ECG;
 
 function ecgSample(S, type, sample) {
   Object.assign(sample, {
     longQt: !!S.traits?.some(t => t.id === 'long_qt'), atrialRate: S.atrialRate, paced: S.rhythm === 'complete_block' && !!S.paced,
-    stemi: S.stemi || 0, qrsWide: S.qrsWide || 0, tca: S.tca || 0, digoxin: S.digoxinLoad || 0,
+    stemi: S.stemi || 0, qrsWide: S.qrsWide || 0, tca: S.tca || 0, digoxin: S.digoxinLoad || 0, tamponade: S.tamponade || 0,
   });
   if (canReadStSegment(sample)) {
     const acuteStElevation = S.stemi >= 0.18 && !S.reperfused;
@@ -314,6 +312,10 @@ function ecgRows(sample, type) {
   const rows = [row('心律', sample.rhythm ? ECG.rhythmLabel(sample) : '未记录', sample.rhythm && sample.rhythm !== 'sinus' && '异常')];
   if (!sample.hr || sample.rhythm === 'vf' || sample.rhythm === 'asystole') return rows;
   rows.push(row(sample.rhythm === 'sinus' ? '心率' : '心室率', sample.hr + ' 次/分'));
+  if (ECG.effusionGain(sample.tamponade, 0) < 0.70) {
+    const alternating = ECG.effusionGain(sample.tamponade, 0) - ECG.effusionGain(sample.tamponade, 1) >= 0.08;
+    rows.push(abnormal('波幅', alternating ? 'QRS 波幅低，可见逐搏电交替' : 'QRS 波幅减低'));
+  }
   switch (sample.rhythm) {
     case 'af':
       rows.push(abnormal('心房活动', '无明确 P 波，基线可见细小颤动波'), abnormal('RR 间期', '绝对不规则'));
@@ -331,7 +333,7 @@ function ecgRows(sample, type) {
       rows.push(abnormal('QRS 波群', '规则、宽大且形态一致'), row('床旁复评', '立即检查中央动脉搏动'));
       return rows;
   }
-  if (sample.digoxin >= 0.35) rows.push(abnormal('房室传导', '房室传导延迟，伴间发室性早搏'));
+  if (sample.digoxin >= 0.35 && sample.rhythm === 'sinus') rows.push(abnormal('房室传导', 'PR 间期较基线延长'));
   const qtShift = ECG.qtShift(sample.ca, sample.longQt);
   const qtFinding = qtShift >= 0.03 ? (sample.longQt ? '延长' : '延长，以 ST 段延长为主') : qtShift <= -0.03 ? '缩短，以 ST 段缩短为主' : null;
   if (Number.isFinite(sample.qrsWide) && Number.isFinite(sample.stemi) && Number.isFinite(sample.tca)) {
@@ -343,6 +345,8 @@ function ecgRows(sample, type) {
     }
     if (sample.ischemicStDepression) waves.push('I、aVL、V4–V6 导联 ST 段压低，未见持续性 ST 段抬高');
     if (sample.k >= 5.8) waves.push('T 波高尖');
+    if (ECG.lowPotassiumEffect(sample.k) >= 0.4) waves.push('T 波低平，T 波后可见突出的 U 波，伴 ST 段压低');
+    if (sample.digoxin >= 0.35) waves.push('ST 段呈下斜、下凹样改变');
     if (sample.tca >= 0.4) waves.push('aVR 导联可见突出的终末 R 波');
     rows.push(row('QRS 波群', wide >= 0.3 ? '增宽' : '无明显增宽', wide >= 0.3 && '异常'));
     if (waves.length) rows.push(abnormal('波形所见', waves.join('；')));

@@ -3689,7 +3689,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.59.2';
+const APP_VERSION = '1.59.3';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -4745,6 +4745,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.59.3', notes: ['床旁心电图和十二导联报告新增低钾、心包积液压塞和地高辛负荷相关表现，可随治疗复查变化。'] },
   { v: '1.59.2', notes: ['网页版按发布版本加载游戏脚本，修复更新后仍显示旧版的问题。'] },
   { v: '1.59.1', notes: ['精简六级难度说明，首页入口统一为「难度设置」。'] },
   { v: '1.59.0', notes: [

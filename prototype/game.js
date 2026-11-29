@@ -4363,46 +4363,82 @@ function openGlossary(q, cat) {
   const G = window.GLOSSARY;
   const active = cat || glossaryCat || '全部';
   glossaryCat = active;
-  let list = G.search(q || '');
-  if (active !== '全部') list = list.filter(t => (G.categoryOf ? G.categoryOf(t) : '') === active);
   const cats = ['全部'].concat(Object.values(G.CATEGORIES || {}));
   const counts = {};
   for (const t of G.TERMS) {
     const c = G.categoryOf ? G.categoryOf(t) : '其他';
     counts[c] = (counts[c] || 0) + 1;
   }
-  openSheet('术语表', G.TERMS.length + ' 条 · 点名词看解释', []);
-  const host = document.querySelector('#sheetList');
-  if (!host) return;
-  host.innerHTML =
-    '<div style="padding:2px 12px 8px"><input id="glSearch" placeholder="搜索症状、疾病、药物、检查、玩法…" ' +
-    'style="width:100%;padding:10px 12px;border-radius:11px;border:1px solid var(--line);font:inherit;' +
-    'font-size:14px;outline:none;color:var(--ink);background:var(--subtle)" value="' + (q || '').replace(/"/g, '&quot;') + '"></div>' +
-    '<div class="gl-cats">' + cats.map(c =>
-      '<button type="button" class="gl-cat' + (c === active ? ' on' : '') + '" data-cat="' + c + '">' +
-      c + (c === '全部' ? '' : ' ' + (counts[c] || 0)) + '</button>').join('') + '</div>' +
-    '<div id="glList">' + list.map(t =>
+
+  function pick(query) {
+    let list = G.search(query || '');
+    if (active !== '全部') list = list.filter(t => (G.categoryOf ? G.categoryOf(t) : '') === active);
+    return list;
+  }
+
+  function rowsHtml(list) {
+    if (!list.length) return '<div style="padding:18px;color:var(--ink-3);font-size:13px">没有匹配的术语</div>';
+    return list.map(t =>
       '<div class="drow" data-t="' + t.n + '"><span class="nm">' + t.n +
       (t.abbr ? '<span style="font-size:10px;color:var(--ink-3)"> · ' + t.abbr + '</span>' : '') +
       '</span><span class="amt" style="font-size:11px;color:var(--ink-3)">' + (t.normal || '') + '</span></div>'
-    ).join('') + '</div>' +
-    (list.length ? '' : '<div style="padding:18px;color:var(--ink-3);font-size:13px">没有匹配的术语</div>');
-  /* 不自动聚焦：平板/手机上会立刻弹软键盘挡住列表 */
+    ).join('');
+  }
+
+  openSheet('术语表', G.TERMS.length + ' 条 · 点名词看解释', []);
+  const host = document.querySelector('#sheetList');
+  if (!host) return;
+
+  /* 外壳只渲染一次：搜索框和分类按钮都是常驻节点，
+     输入时只替换下面的列表，避免整块 innerHTML 重建导致焦点丢失。 */
+  host.innerHTML =
+    '<div style="padding:2px 12px 8px"><input id="glSearch" type="search" autocomplete="off" ' +
+    'placeholder="搜索症状、疾病、药物、检查、玩法…" ' +
+    'style="width:100%;padding:10px 12px;border-radius:11px;border:1px solid var(--line);font:inherit;' +
+    'font-size:14px;outline:none;color:var(--ink);background:var(--subtle)"></div>' +
+    '<div class="gl-cats">' + cats.map(c =>
+      '<button type="button" class="gl-cat' + (c === active ? ' on' : '') + '" data-cat="' + c + '">' +
+      c + (c === '全部' ? '' : ' ' + (counts[c] || 0)) + '</button>').join('') + '</div>' +
+    '<div id="glList"></div>';
+
+  const inp = host.querySelector('#glSearch');
+  const listHost = host.querySelector('#glList');
+
+  function paint() {
+    listHost.innerHTML = rowsHtml(pick(inp.value));
+    listHost.querySelectorAll('[data-t]').forEach(el => {
+      el.addEventListener('click', () => {
+        const card = window.GLOSSARY.renderCard(el.dataset.t);
+        if (card) openDetail(card.title, card.sub, card.kv, '');
+      });
+    });
+  }
+
+  if (q) inp.value = q;
+  paint();
   host.scrollTop = 0;
   if (host.parentElement) host.parentElement.scrollTop = 0;
-  const inp = host.querySelector('#glSearch');
-  if (inp) inp.addEventListener('input', () => openGlossary(inp.value, active));
+
+  /* 移动端不自动聚焦（软键盘会挡住列表），桌面端聚焦方便直接打字 */
+  try {
+    if (window.matchMedia && window.matchMedia('(pointer: fine)').matches) {
+      inp.focus();
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+    }
+  } catch (e) {}
+
+  inp.addEventListener('input', paint);
   host.querySelectorAll('[data-cat]').forEach(el => {
-    el.addEventListener('click', () => openGlossary(q, el.dataset.cat));
-  });
-  host.querySelectorAll('[data-t]').forEach(el => {
     el.addEventListener('click', () => {
-      const card = window.GLOSSARY.renderCard(el.dataset.t);
-      if (card) openDetail(card.title, card.sub, card.kv, '');
+      glossaryCat = el.dataset.cat;
+      host.querySelectorAll('[data-cat]').forEach(b => b.classList.toggle('on', b === el));
+      paint();
+      if (inp.value) {
+        try { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); } catch (e) {}
+      }
     });
   });
 }
-
 function openHandbook() {
   const H = window.HANDBOOK;
   if (!H) { openDetail('行医手册', '', [['状态', '手册模块未加载']], ''); return; }

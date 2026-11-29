@@ -1806,7 +1806,6 @@ const expandedActionGroups = new WeakMap();
 
 function actionPanelState(patient) {
   return {
-    dialysisActive: String(patient.dialysisUntil > patient.t),
     tpeActive: String(!!patient.advancedCare?.tpe?.active),
     bypass: String(E.aorticBypassIndicated(patient)),
     accessAttempt: String(E.accessState(patient).attempt?.id ?? ''),
@@ -1866,8 +1865,8 @@ function actionRow(patient, id, a) {
       amt: money(a.cost), run: () => performAction(id, a) };
   }
   if (id === 'dialysis' && patient.dialysisUntil > patient.t) return {
-    n: a.name, tag: '进行中 · 预计 ' + caseTime(patient.dialysisUntil) + ' 结束', amt: '提前终止',
-    run: () => confirmStopDialysis(patient),
+    n: a.name, tag: '进行中 · 预计 ' + caseTime(patient.dialysisUntil) + ' 结束', amt: '查看',
+    run: () => performAction(id, a),
   };
   if (id === 'dialysis') {
     const reason = E.dialysisStartBlocker(patient);
@@ -1892,25 +1891,6 @@ function actionRow(patient, id, a) {
   const name = id === 'oxygen_off' && patient.vent ? '将呼吸机 FiO₂ 调至 21%' :
     id === 'oxygen' && patient.vent ? '将呼吸机 FiO₂ 调至 100%' : a.name;
   return { n: name, tag: a.scope || '', amt: a.cost ? '¥' + a.cost : '—', run: () => performAction(id, a) };
-}
-
-function confirmStopDialysis(patient) {
-  const scheduledEnd = patient.dialysisUntil;
-  const back = () => openActionSheet(patient, 'blood');
-  if (scheduledEnd <= patient.t) { back(); return; }
-  openSheet('是否提前终止血液透析？', patient.patient.name, [
-    { sec: `原定 ${caseTime(scheduledEnd)} 结束。确认后立即停止净化和超滤，已收取的本疗程费用 ¥${E.ACTIONS.dialysis.cost} 保留。` },
-    { n: '继续透析', tag: '按原计划运行', amt: '返回', run: back },
-    { n: '确认提前终止', tag: '结束本次透析', amt: '停机', run: () => {
-      if (!hasCurrentWard()) return;
-      if (patient.dialysisUntil === scheduledEnd && E.stopDialysis(patient)) {
-        saveGame();
-        toast('血液透析已提前终止');
-      }
-      back();
-    } },
-  ], patient);
-  $('#sheetTitle').dataset.view = 'stop-dialysis';
 }
 
 function performAction(id, a) {
@@ -2113,16 +2093,6 @@ function dischargeMenuRows(patient, assessment) {
     rows.push({ n: '稳定期留观快进', tag: '达到观察目标、遇重症或报告回报时停止', amt: '最多 6 小时', run: startObservation });
   }
   return rows;
-}
-
-function openDischargeStandards() {
-  const sections = window.DISCHARGE_STANDARDS.map(([heading, rules]) => [
-    escapeHtml(heading),
-    `<ul>${rules.map(([label, rule]) =>
-      `<li><strong>${escapeHtml(label)}</strong> ${escapeHtml(rule)}</li>`).join('')}</ul>`,
-  ]);
-  openDetail('出院规范', '全病例通用参考 · 模拟判定', sections, '');
-  $('#detail').dataset.view = 'discharge-standards';
 }
 
 function confirmSignedDischarge(patient) {
@@ -2916,7 +2886,6 @@ function renderHUD() {
       for (const tag of accessTags) if (tag.textContent !== summary) tag.textContent = summary;
     }
     if (panel.view === 'device') refreshDeviceOrder(S);
-    if (panel.view === 'stop-dialysis' && !(S.dialysisUntil > S.t)) openActionSheet(S, 'blood');
     if (panel.view === 'tpe') refreshTpeOrder(S);
     if (panel.view === 'operations' && Object.entries(actionPanelState(S)).some(([key, value]) => panel[key] !== value)) {
       openActionSheet(S);
@@ -4077,7 +4046,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.60.8';
+const APP_VERSION = '1.60.5';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -4462,7 +4431,7 @@ let glossaryCat = '全部';
 function openGlossary(q, cat) {
   if (!window.GLOSSARY) { openDetail('术语表', '', [['状态', '术语模块未加载']], ''); return; }
   const G = window.GLOSSARY;
-  const active = cat || glossaryCat || '全部';
+  let active = cat || glossaryCat || '全部';
   glossaryCat = active;
   const cats = ['全部'].concat(Object.values(G.CATEGORIES || {}));
   const counts = {};
@@ -4531,7 +4500,9 @@ function openGlossary(q, cat) {
   inp.addEventListener('input', paint);
   host.querySelectorAll('[data-cat]').forEach(el => {
     el.addEventListener('click', () => {
-      glossaryCat = el.dataset.cat;
+      /* 必须同步更新 active：pick() 读的是这个变量，只改 glossaryCat 列表不会变 */
+      active = el.dataset.cat;
+      glossaryCat = active;
       host.querySelectorAll('[data-cat]').forEach(b => b.classList.toggle('on', b === el));
       paint();
       if (inp.value) {
@@ -4624,7 +4595,6 @@ function openBedsideMenu(assessment) {
   }
   const rows = [
     ...dischargeMenuRows(patient, assessment),
-    {n:'出院规范', tag:'通用标准 · 病例附加条件', amt:'查看', run:openDischargeStandards},
     ...(isCurrentPatient(patient) ? [
       {n:'查看操作日志', tag:'当前床位', amt:'查看', run: () => openOperationLog(patient)},
       {n:'当前输液与泵药', tag:'输注进度与泵速', amt:'查看', run: () => openInfusions(patient)},
@@ -5160,9 +5130,6 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
-  { v: '1.60.8', notes: ['进行中的普通血液透析可在操作菜单提前终止。确认后按实际停机时间结束净化与超滤，本次开机费保留。'] },
-  { v: '1.60.7', notes: ['菜单新增分项「出院规范」。停透后区分首个观察窗内的小幅肌酐回升与后续恶化。', '胰岛素储备不足时，感染与低灌注可驱动继发产酮。床旁血酮复查、酸碱变化和结算诊断使用相应的血酮负荷。'] },
-  { v: '1.60.6', notes: ['普通血透和 CRRT 均可清除尿素和肌酐、补碱、缓慢调节钠氯钙，并按容量与灌注情况超滤。', 'CRRT 回路可缓慢降温或复温，目标 36.8 ℃。试撤时暂停回路控温，合用亚低温或手术体外循环控温时遵从专用设备目标。'] },
   { v: '1.60.5', notes: ['修复多个标签页打开病房时旧进度覆盖新存档的问题。', '出院评估纳入进行中的透析和未解除的尿潴留。烧伤合并其他高产钾疾病时保留相应病程。', '室速转复、肺栓塞取栓和抗惊厥带教提示核对实际给药。病例或探索结束时同步收尾输液与介入记录。'] },
   { v: '1.60.4', notes: ['N1–N5 的出院评估可回看已测得的异常血管张力及测量时间。N6、N7 的出院评估只显示整体是否达标，查体结果可从本床报告复阅。'] },
   { v: '1.60.3', notes: ['修正骤停前的休克倒计时在持续恢复灌注后仍影响下一次休克的问题。', '骤停患者灌注稳定后再次恶化时，即使心律相同，也会提示床位并恢复 1×。', '修正旧存档的抢救计时与骤停病因归档。'] },
@@ -5409,7 +5376,6 @@ function bindLobby() {
     const actions = {
     handbook: openHandbook, records: openRecords, stats: openStats, chart: openChart, consult: openConsult,
     ach: openAchievements, about: openAbout, download: openGetLatest, sound: openSoundSettings,
-    dischargeStandards: openDischargeStandards,
     diff: () => openSheet('难度设置', '病例与指导', difficultyRows()),
     tutorial: () => TUTORIAL.open(0),
     reset: confirmSaveReset,

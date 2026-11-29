@@ -699,7 +699,13 @@ const RULES = [
     diff: ['甲状腺危象', '感染性休克', '抗胆碱能中毒'],
     test(c) {
       const s = c.s, temp = c.flag('temp');
-      if (temp == null || temp < 39.5 || !(s.gcs >= 3 && s.gcs < 14) || !heatExposure(c)) return null;
+      if (temp == null || !(s.gcs >= 3 && s.gcs < 14)) return null;
+      const prehospitalTemp = c.flag('heatstrokePrehospitalTemp');
+      if (temp < 39.5 && prehospitalTemp >= 40) {
+        return { score: 0.90, evidence: [`院前高温暴露后核心体温 ${prehospitalTemp.toFixed(1)}℃`,
+          `院前已降温，当前 ${s.temp}℃，仍有意识障碍（GCS ${s.gcs}）`] };
+      }
+      if (temp < 39.5 || !heatExposure(c)) return null;
       const score = 0.83 + (temp >= 40 ? 0.07 : 0) + (s.gcs <= 12 ? 0.04 : 0);
       return { score, evidence: ['高温暴露或热负荷升高', `体温 ${s.temp}℃，意识 GCS ${s.gcs}`] };
     },

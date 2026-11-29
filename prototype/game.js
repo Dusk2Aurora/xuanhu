@@ -1269,12 +1269,12 @@ function openEnvControls(patient, title, controls, allowReset = false) {
     renderStates();
     syncEnvSheet();
   };
-  const rows = controls.map(([key, n, amt = '', unavailable = '']) => ({
+  const rows = controls.map(([key, n, amt = '']) => ({
     key, n, tag: '', amt,
     run: () => {
       const on = !patient.env?.[key];
       const env = E.setEnv(patient, key, on);
-      if (on && !env[key]) return toast(unavailable);
+      if (on && !env[key]) return toast(E.surfaceTemperatureBlocker(patient, key));
       update((on ? '开启' : '关闭') + n);
     },
   }));
@@ -1295,8 +1295,8 @@ function openEnvControls(patient, title, controls, allowReset = false) {
 
 function openTemperatureSheet(patient) {
   openEnvControls(patient, '体温处置', [
-    ['cooling', '物理降温', '降至 38.5℃ 自动停止', '体温高于 38.5℃ 时可开启物理降温'],
-    ['warming', '被动保暖', '回升至 36.1℃ 自动停止', '体温低于 36.1℃ 时可开启被动保暖'],
+    ['cooling', '物理降温', '全身体表散热 · 达 38.5℃ 自动停止'],
+    ['warming', '被动保暖', '回升至 36.1℃ 自动停止'],
   ]);
 }
 
@@ -1434,7 +1434,7 @@ function openAdvancedCare(patient) {
   for (const [id, device] of Object.entries(E.ADVANCED_DEVICES)) {
     const state = E.advancedDevice(patient, id);
     if (id === 'aorticBypass' && !E.aorticBypassIndicated(patient) && state.startedAt == null) continue;
-    rows.push({ n: device.name, tag: state.trial ? '试撤中' : state.active ? '本床运行中' : '可启用',
+    rows.push({ n: device.name, tag: state.trial ? '试撤中' : state.active ? '本床运行中' : id === 'ttm' ? '复苏后控温评估' : '可启用',
       amt: '查看', run: () => openDeviceOrder(patient, id) });
   }
   for (const id of ['aortic_replacement', 'tevar']) {
@@ -1502,6 +1502,7 @@ function openDeviceOrder(patient, id) {
   const device = E.ADVANCED_DEVICES[id];
   const { active, phase, trial } = E.advancedDevice(patient, id);
   const thermal = id === 'ttm' || id === 'aorticBypass';
+  const startBlocker = id === 'ttm' && !active ? E.ttmStartBlocker(patient) : '';
   const intraoperative = id === 'aorticBypass' && patient.aorticSurgeryStartedAt != null && patient.aorticSurgeryCompletedAt == null;
   const firstHour = device.startCost + device.hourlyCost;
   const estimate = estimateSelfPay(patient, active ? device.hourlyCost : firstHour, device.coverage);
@@ -1522,6 +1523,10 @@ function openDeviceOrder(patient, id) {
       (estimate == null ? '' : '，预计新增自付 ' + money(estimate)) },
     { sec: '<span id="deviceProgress"></span>' },
   ];
+  if (id === 'ttm' && !active) {
+    rows.push({ n: '高热或热射病：前往体温处置', tag: '全身物理降温', amt: '查看',
+      run: () => openTemperatureSheet(patient) });
+  }
   if (active && device.startCost > 0) {
     if (trial) rows.push({ sec: '<span id="deviceTrialBaseline"></span>' });
     rows.push({ sec: '<span id="deviceReadings"></span>' });
@@ -1534,7 +1539,8 @@ function openDeviceOrder(patient, id) {
     : active && thermal && phase === 'rewarming' ? { sec: '受控复温中，达到复温目标后自动停机。' }
     : { n: trial ? (thermal ? '结束试撤并受控复温' : '确认试撤后停机') : active && thermal ? '开始受控复温'
       : active ? '确认停止本床设备' : '确认在本床启用',
-      tag: device.name, amt: active && thermal ? '复温' : active ? '停机' : '开机', run: () => deviceAction(!active) });
+      tag: startBlocker || device.name, disabled: Boolean(startBlocker),
+      amt: active && thermal ? '复温' : active ? '停机' : '开机', run: () => deviceAction(!active) });
   if (id === 'aorticBypass') rows.push({ n: '查看主动脉置换准备', tag: '心外科', amt: '查看',
     run: () => openAorticOrder(patient, 'aortic_replacement') });
   rows.push({ n: '返回高级设备与介入', tag: '', amt: '返回', run: () => openAdvancedCare(patient) });
@@ -1544,6 +1550,7 @@ function openDeviceOrder(patient, id) {
   $('#deviceProgress').dataset.active = String(active);
   $('#deviceProgress').dataset.phase = phase || '';
   $('#deviceProgress').dataset.trial = String(!!trial);
+  $('#deviceProgress').dataset.startBlocker = startBlocker;
   if (trial) $('#deviceTrialBaseline').textContent = `试撤前 ${caseTime(trial.startedAt)} · ${trial.baseline}`;
   refreshDeviceOrder(patient);
 }
@@ -1554,7 +1561,8 @@ function refreshDeviceOrder(patient) {
   const id = el.dataset.device;
   const state = E.advancedDevice(patient, id);
   if (el.dataset.active !== String(state.active) || el.dataset.phase !== (state.phase || '') ||
-      el.dataset.trial !== String(!!state.trial)) {
+      el.dataset.trial !== String(!!state.trial) ||
+      (id === 'ttm' && !state.active && el.dataset.startBlocker !== E.ttmStartBlocker(patient))) {
     openDeviceOrder(patient, id); return;
   }
   const status = state.trial ? '试撤中 ' + caseTime(patient.t - state.trial.startedAt)
@@ -1661,7 +1669,7 @@ function actionRows(patient) {
   return [{ n: '血管通路', tag: accessSummaryTag(patient), amt: '查看',
       run: () => openRoutineAccess(patient) },
     { n: '高级设备与介入', tag: '中心静脉置管 · 生命支持 · 亚低温 · 血管手术', amt: '查看', run: () => openAdvancedCare(patient) },
-    { n: '体温处置', tag: '物理降温 · 被动保暖', amt: '查看', run: () => openTemperatureSheet(patient) }, ...actions];
+    { n: '体温处置', tag: '高热 / 热射病物理降温 · 被动保暖', amt: '查看', run: () => openTemperatureSheet(patient) }, ...actions];
 }
 
 function performAction(id, a) {
@@ -3209,6 +3217,7 @@ function archiveCase(st, wardCount) {
     病例名: name,
     患者: st.patient.name,
     诊断: name,
+    热射病入院阶段: { early: '早期高热期', postCooling: '院前已降温，器官损伤期' }[st.heatstrokePresentation],
     结局: caseOutcomeLabel(st),
     签字评估: st.dischargeOutcome,
     耗时: min,
@@ -3276,6 +3285,7 @@ function caseSettingsRows(settings) {
 function openCaseRecord(r) {
   const ok = r.结局 === '出院';
   const summary = [['诊断', r.诊断 || r.病例名], ['住院用时', r.耗时 + ' 分钟'], ['诊疗费用', money(r.费用)]];
+  if (r.热射病入院阶段) summary.push(['热射病入院阶段', r.热射病入院阶段]);
   if (r.药费 != null) summary.push([r.药费部分记录 ? '药费含血制品（更新后）' : '药费（含血液制品）', money(r.药费)]);
   if (r.设备费) summary.push(['器械费', money(r.设备费)],
     ['启动与耗材费', money(r.设备启动费 ?? 0)], ['运行费', money(r.设备运行费 ?? 0)]);
@@ -3624,7 +3634,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.58.1';
+const APP_VERSION = '1.58.2';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -4675,6 +4685,12 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.58.2', notes: [
+    '热射病随机出现率降低。早期患者以迅速全身降温为主，院前已降温的后续阶段患者需根据交接、肝功能和凝血等检查判断病程。',
+    '随机接诊中，高钾病例的抽取率有所下降。肾损伤等疾病引起的血钾升高仍随病程变化。',
+    '床旁亚低温页面说明复苏后控温的适用条件，并可直接前往热射病的体温处置。',
+    '新患者的家庭自付预算中位数调整至约 5 万元，已有预算沿用存档。',
+  ] },
   { v: '1.58.1', notes: [
     '首次打开进入空病区，点击接诊后才会有患者入床。已有病人可从大厅继续照护。',
     '改善手机和平板的床旁顶栏，避免患者姓名、年龄和体重被病例说明或时间控件挤掉。',

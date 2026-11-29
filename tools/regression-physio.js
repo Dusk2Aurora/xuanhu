@@ -762,6 +762,11 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
   const drugOnly = E.create(G.generate(1, 13, ['heatstroke']));
   const dx = require('../prototype/diagnosis');
   const ids = s => dx.classifyAll(s).map(d => d.primaryId);
+  const cooledAtScene = E.create(G.generate(1, 0, ['heatstroke']));
+  const heatDiagnosis = dx.classify(cooledAtScene);
+  check('到院前已降温的热射病保留诊断证据', cooledAtScene.temp < 38.5 &&
+    heatDiagnosis.primary === '热射病' && heatDiagnosis.evidence.some(item => item.includes('院前')),
+    heatDiagnosis.evidence.join('；'));
   check('热射病识别并保留合并感染的可能', dx.classify(hot).primary === '热射病' &&
     !ids(hot).includes('septicShock') && ids({ ...hot, infection: 0.8 }).includes('septicShock'), '比较有无感染负荷');
   const myxedema = E.create(G.generate(1, 13, ['myxedema']));

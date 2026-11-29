@@ -324,11 +324,15 @@ for (const sub of SUB.ALL) {
 }
 
 {
-  const budgets = Array.from({ length: 2048 }, (_, seed) => FINANCE.initInsurance({ seed }).oopCap)
+  const budgets = Array.from({ length: 16_384 }, (_, seed) => FINANCE.initInsurance({ seed }).oopCap)
     .sort((a, b) => a - b);
-  assert.ok(budgets[0] < 9000 && budgets[511] < 25000, '新预算仍覆盖困难家庭和相对有限的家庭');
-  assert.ok(budgets[1023] > 45000, '典型家庭的承受力提高');
-  assert.ok(budgets[1637] > 100000 && budgets[1945] > 160000, '预算高尾可承担长时高端设备运行');
+  const middle = budgets.length / 2;
+  const median = (budgets[middle - 1] + budgets[middle]) / 2;
+  assert.ok(budgets[0] < 9000 && budgets[budgets.length / 4 - 1] < 27000,
+    '新预算仍覆盖困难家庭和相对有限的家庭');
+  assert.ok(Math.abs(median - 50000) <= 500, `家庭自付预算抽样中位数约为 ¥50,000，实测 ¥${median}`);
+  assert.ok(budgets[Math.floor(budgets.length * 0.8)] > 100000 && budgets[Math.floor(budgets.length * 0.95)] > 160000,
+    '预算高尾可承担长时高端设备运行');
   assert.deepEqual(FINANCE.initInsurance({ seed: 42 }), FINANCE.initInsurance({ cas: { seed: 42 } }));
 
   const old = { cost: 1000, bedCost: 25,

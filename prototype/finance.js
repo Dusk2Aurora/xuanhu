@@ -10,8 +10,8 @@ const INSURANCE = [
 const PARTIAL_SELF_PAY = 0.30;
 const COVERAGE_LABELS = { selfPay: '全自费', partial: `部分支付（先自付 ${PARTIAL_SELF_PAY * 100}%）` };
 const INCOME_BANDS = [
-  { share: 0.15, min: 1800, max: 4200 },
-  { share: 0.55, min: 4200, max: 23000 },
+  { share: 0.15, min: 1800, max: 5600 },
+  { share: 0.55, min: 5600, max: 23000 },
   { share: 0.22, min: 23000, max: 48000 },
   { share: 0.08, min: 48000, max: 100000 },
 ];

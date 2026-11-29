@@ -110,6 +110,21 @@ async function main() {
     await choose('恢复原支持');
     await choose('开始试撤');
     await choose('结束试撤并受控复温');
+    await page.locator('#sheetClose').click();
+    await page.evaluate(() => {
+      const game = window.__LIFE_GAME;
+      game.startCase(window.CASEGEN.generateVersion(2, 13, 7, ['heatstroke']), true, 2);
+    });
+    await page.locator('#admissionIntro').click();
+    await open();
+    await choose('亚低温治疗');
+    const start = sheet.getByRole('button', { name: /确认在本床启用/ });
+    assert.ok(await start.isDisabled());
+    assert.match(await start.textContent(), /复苏/);
+    await choose('高热或热射病：前往体温处置');
+    await choose('物理降温');
+    assert.equal(await page.evaluate(() => !!window.__LIFE_GAME.S.env.cooling), true);
+    assert.equal(await page.evaluate(() => window.__LIFE_GAME.S.deviceSetupCost || 0), 0);
     assert.deepEqual(errors, []);
     console.log('六类设备试撤、恢复与停机，以及 ECMO 报价、同床互斥和跨床读档通过');
   } finally { await browser.close(); }

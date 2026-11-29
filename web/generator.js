@@ -13,7 +13,9 @@
 (function (root) {
 'use strict';
 const clamp = (x,a,b)=>Math.min(b,Math.max(a,x));
-const VERSION = 7;
+const VERSION = 8;
+const HEATSTROKE_COURSE_VERSION = 8;
+const CASE_FREQUENCY_VERSION = 8;
 const EMERGENCY_CASES = root.EMERGENCY_CASES || (typeof module !== 'undefined' && module.exports ? require('./emergency-cases.js') : null);
 const traitsApi = root.TRAITS || (typeof module !== 'undefined' && module.exports ? require('./traits.js') : null);
 const substances = root.SUBSTANCES || (typeof module !== 'undefined' && module.exports ? require('./substances.js') : null);
@@ -158,6 +160,33 @@ function rescueBleedReasons(S, issue) {
 function observeRescueBleeding(check) {
   return observeAfter(S => S.diagnosticReports?.find(report => report.type === 'endoscopy')?.reportedAt,
     15 * 60, '内镜止血后观察未满 15 分钟', check);
+}
+
+const HEATSTROKE_INJURY_EXPOSURE = 11;
+
+function advanceHeatstrokeInjury(S, dtMin) {
+  const excessHeat = clamp(S.temp - 40, 0, 2) * dtMin;
+  const previousExposure = S.heatstrokeHotExposure;
+  const exposure = S.heatstrokeHotExposure = previousExposure + excessHeat;
+  // 先累积高温暴露。延迟显现的热损伤在降温后仍可能继续增加。
+  const injuryExposure = Math.max(0, exposure - HEATSTROKE_INJURY_EXPOSURE)
+    - Math.max(0, previousExposure - HEATSTROKE_INJURY_EXPOSURE);
+  const pending = Math.min(0.62, S.heatstrokePendingInjury + injuryExposure * 0.043);
+  const developed = pending * -Math.expm1(-dtMin / 24);
+  S.heatstrokePendingInjury = pending - developed;
+  const perfusion = clamp((S.map - 55) / 25, 0, 1) * clamp((S.vol - 3.2) / 0.9, 0, 1);
+  const repair = S.temp < 39.5 ? 0.0028 * perfusion * dtMin : 0;
+  S.heatstrokeLiverInjury = clamp(S.heatstrokeLiverInjury + developed - repair, 0, 0.62);
+}
+
+function heatstrokeDischargeReasons(S, issue = dischargeReason) {
+  if (S.heatstrokeLiverInjury > 0.14) {
+    return [issue('热损伤后肝功能尚未恢复，继续留观并复评肝功能与凝血', S.heatstrokeLiverInjury >= 0.25)];
+  }
+  if (S.heatstrokePendingInjury > 0.07) {
+    return [issue('降温后仍有迟发热损伤风险，继续留观并复评肝功能与凝血', S.heatstrokePendingInjury >= 0.20)];
+  }
+  return [];
 }
 
 /* ---------- 病理模块 ---------- */
@@ -699,8 +728,16 @@ const MODULES = [
       if (cooling > 0) {
         S.heatstrokeDrive = Math.max(0, (S.heatstrokeDrive ?? 1.30) - cooling * dtMin);
       }
-      /* 横纹肌溶解 → 高钾 + 凝血障碍（热射病的真实并发症） */
-      if (S.temp > 40) { S.kProd = 0.020; S.coag = Math.max(0.35, (S.coag || 1) - 0.0015 * dtMin); }
+      if (S.temp > 40) {
+        if (S.heatstrokePresentation) {
+          S.kProd = Math.max(S.kProd, 0.020);
+          S.coag = Math.min(S.coag, Math.max(0.35, S.coag - 0.0015 * dtMin));
+        } else {
+          S.kProd = 0.020;
+          S.coag = Math.max(0.35, (S.coag || 1) - 0.0015 * dtMin);
+        }
+      }
+      if (S.heatstrokePresentation) advanceHeatstrokeInjury(S, dtMin);
     },
   },
 
@@ -1188,6 +1225,7 @@ function fitsEpisode(module, selected) {
 /* 有活动性出血或颅内血肿时，肺栓塞更常需要评估导管介入。 */
 const peBleedingCompanions = new Set(['bleed', 'trauma', 'tbi', 'spleen', 'ectopic']);
 const standalone = m => m.standalone || EMERGENCY_CASES.rescueCase(m.id);
+const reducedCaseFrequency = { heatstroke: 0.55, highK: 0.75 };
 
 /* 按权重抽病理：weight 越大越常见 */
 function weightedIndex(rnd, pool, genVersion, selected) {
@@ -1205,23 +1243,26 @@ function weightedIndex(rnd, pool, genVersion, selected) {
   return Math.min(k, pool.length - 1);
 }
 
-function pickWeighted(rnd, arr, n, genVersion) {
+function pickWeighted(rnd, arr, n, genVersion, redraw) {
   const pool = arr.slice();
   const out = [];
   for (let i = 0; i < n && pool.length; i++) {
     const candidates = genVersion >= 6 && out.length ? pool.filter(m => !standalone(m)) : pool;
-    let index = pool.indexOf(candidates[weightedIndex(rnd, candidates, genVersion, out)]);
-    if (genVersion >= 2) {
-      const demographics = demographicsFor(out);
-      const eligibleModule = m => fitsDemographics(m, demographics)
-        && (genVersion < 3 || fitsEpisode(m, out));
-      if (!eligibleModule(pool[index])) {
-        const eligible = candidates.filter(eligibleModule);
-        if (!eligible.length) throw new RangeError('没有符合当前病例背景的病理模块');
-        index = pool.indexOf(eligible[weightedIndex(rnd, eligible, genVersion, out)]);
-      }
+    let selected = candidates[weightedIndex(rnd, candidates, genVersion, out)];
+    const demographics = demographicsFor(out);
+    const eligibleModule = m => genVersion < 2 || (fitsDemographics(m, demographics)
+      && (genVersion < 3 || fitsEpisode(m, out)));
+    if (!eligibleModule(selected)) {
+      const eligible = candidates.filter(eligibleModule);
+      if (!eligible.length) throw new RangeError('没有符合当前病例背景的病理模块');
+      selected = eligible[weightedIndex(rnd, eligible, genVersion, out)];
     }
-    out.push(pool.splice(index, 1)[0]);
+    const keep = reducedCaseFrequency[selected.id];
+    if (redraw && keep != null && redraw() >= keep) {
+      const alternatives = candidates.filter(m => m !== selected && eligibleModule(m));
+      if (alternatives.length) selected = alternatives[weightedIndex(redraw, alternatives, genVersion, out)];
+    }
+    out.push(pool.splice(pool.indexOf(selected), 1)[0]);
     if (genVersion >= 6 && standalone(out[0])) break;
   }
   return out;
@@ -1345,6 +1386,41 @@ function admissionNarrative(spec) {
   return lines.join('\n');
 }
 
+function heatstrokePresentation(module, seed) {
+  const rnd = mulberry32(seed ^ 0xd7085b67);
+  const postCooling = rnd() < 0.25;
+  const exposureMinutes = 45 + 15 * Math.floor(rnd() * 3);
+  const prehospitalTemp = 41.5;
+  const collapsedBefore = postCooling ? 120 : 12;
+  const history = [
+    [exposureMinutes + collapsedBefore, '现场人员转述', '开始在高温环境中活动。', 'medications'],
+    [collapsedBefore, '现场人员转述', `持续暴露约 ${exposureMinutes} 分钟后晕倒。`],
+  ];
+  if (postCooling) history.push(
+    [35, '院前交接', `急救人员测得直肠温 ${prehospitalTemp}℃，开始全身物理降温。`, 'prehospital'],
+    [0, '院前交接', '转运期间体温已下降，到院时仍反应迟缓。', 'prehospital']);
+
+  return {
+    ...module,
+    chief: postCooling ? '晕倒后反应迟钝约 2 小时' : module.chief,
+    history,
+    init: {
+      ...module.init,
+      heatstrokePresentation: postCooling ? 'postCooling' : 'early',
+      heatstrokeHotExposure: postCooling ? HEATSTROKE_INJURY_EXPOSURE : (exposureMinutes - 45) / 15,
+      heatstrokePendingInjury: postCooling ? 0.30 : 0,
+      heatstrokeLiverInjury: postCooling ? 0.32 : 0,
+      ...(postCooling ? {
+        heatstrokePrehospitalTemp: prehospitalTemp, heatstrokeCooled: true, heatstrokeDrive: 0,
+        temp: 37.5, hr: 117, gcs: 11, lac: 4.1, cr: 162, k: 4.7, rr: 23, plt: 150,
+      } : {}),
+    },
+    hint: postCooling ? '核对院前体温和降温经过，继续支持循环，复查肝功能与凝血趋势。' : module.hint,
+    goal: postCooling ? [...module.goal, '肝功能与凝血改善'] : module.goal,
+    check: heatstrokeDischargeReasons,
+  };
+}
+
 function generate(difficulty, seed, only) {
   return generateVersion(difficulty, seed, VERSION, only);
 }
@@ -1373,9 +1449,11 @@ function generateCase(difficulty, seed, only, genVersion) {
   const nMods = diff <= 2 ? 1 : (diff === 3 ? 2 : 3);
   const severity = 0.75 + diff * 0.06;        // 保留（模块已自带严重度）
   const eligible = MODULES.filter(m => (m.since ?? 1) <= genVersion);
+  // 仅重抽命中降频病理的结果，原生成序列仍决定其他病例和患者资料。
+  const redraw = genVersion >= CASE_FREQUENCY_VERSION ? mulberry32(actualSeed ^ 0x4955ec62) : null;
   const primary = (only && only.length)
     ? only.map(id => eligible.find(m => m.id === id)).filter(Boolean).slice(0, nMods)
-    : pickWeighted(rnd, eligible.filter(m => intakeDifficulty >= (m.minDifficulty ?? 1)), nMods, genVersion);
+    : pickWeighted(rnd, eligible.filter(m => intakeDifficulty >= (m.minDifficulty ?? 1)), nMods, genVersion, redraw);
   if (genVersion >= 6 && !only && primary.length === 1 && EMERGENCY_CASES.rescueCase(primary[0].id) && rnd() < 0.78) {
     primary[0] = EMERGENCY_CASES.standardCareVariant(primary[0]) || primary[0];
   }
@@ -1388,6 +1466,9 @@ function generateCase(difficulty, seed, only, genVersion) {
   if (unified && !primary.every((m, index) => fitsEpisode(m, primary.slice(0, index)))) {
     throw new RangeError('指定病理模块的入院病情冲突');
   }
+  const heatstrokeIndex = primary.findIndex(m => m.id === 'heatstroke');
+  const phasedHeatstroke = genVersion >= HEATSTROKE_COURSE_VERSION && heatstrokeIndex >= 0;
+  if (phasedHeatstroke) primary[heatstrokeIndex] = heatstrokePresentation(primary[heatstrokeIndex], actualSeed);
   const { sexReq, ageLo, ageHi } = demographics;
 
   const admissionValues = {};
@@ -1415,6 +1496,10 @@ function generateCase(difficulty, seed, only, genVersion) {
   }
   if (unified) mergeAdmission(admissionValues, drivers);
   const init = { ...BASE, ...admissionValues };
+  if (phasedHeatstroke) {
+    init.heatstrokeOtherLiverInjury = init.hepatotox ?? 0;
+    init.hepatotox = Math.max(init.heatstrokeOtherLiverInjury, init.heatstrokeLiverInjury);
+  }
   if (genVersion === 2) init.temp = admissionTemp;
   init.mod = Object.assign({ hr:0, svr:0, sv:0, rr:0, spo2:0, temp:0, gcs:0 }, init.mod || {});
   if (!unified) Object.assign(init, drivers);
@@ -1527,9 +1612,22 @@ function generateCase(difficulty, seed, only, genVersion) {
   const variableLactate = primary.filter(m => m.lactateDrive);
   const backgroundLactate = Math.max(BASE.lactProd, ...primary.filter(m => !m.lactateDrive).map(m => m.drivers?.lactProd ?? BASE.lactProd));
   const advance = function (S, dtMin, E) {
+    const liverInjuryBefore = S.hepatotox;
+    const coagBefore = S.coag;
+    const heatInjuryDominated = phasedHeatstroke && S.heatstrokeLiverInjury > S.heatstrokeOtherLiverInjury;
+    if (phasedHeatstroke) S.hepatotox = S.heatstrokeOtherLiverInjury;
     for (const m of primary) {
       if (!m.advance) continue;
       m.advance(S, dtMin, E);
+    }
+    if (phasedHeatstroke) {
+      S.heatstrokeOtherLiverInjury = S.hepatotox;
+      S.hepatotox = Math.max(S.hepatotox, S.heatstrokeLiverInjury);
+      // 只回补由热相关肝损限制的凝血能力，保留更显著的共病性凝血障碍。
+      if (heatInjuryDominated && S.hepatotox < liverInjuryBefore && coagBefore >= 1 - 0.78 * liverInjuryBefore - 1e-12) {
+        const coagLoss = Math.min(0, S.coag - coagBefore);
+        S.coag = Math.max(S.coag, 1 - 0.78 * S.hepatotox + coagLoss);
+      }
     }
     if (combinedAirway) S.airwayResistance = Math.max(S.asthmaResistance, S.burnAirwayResistance);
     if (combinedPvr) S.pvr = 1.8 + 9.5 * S.clot + 6.0 * S.tensionPTX;

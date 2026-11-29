@@ -134,16 +134,23 @@ function arrest(C) {
 
 {
   const normal = E.create(caseFor(), patient);
-  assert.equal(E.advancedDeviceAction(normal, 'ttm', true).ok, false);
+  const reason = E.ttmStartBlocker(normal);
+  assert.match(reason, /复苏后仍昏迷/);
+  assert.deepEqual(E.advancedDeviceAction(normal, 'ttm', true), { ok: false, reason });
   normal.roscAt = normal.t;
   normal.gcs = 8;
+  assert.equal(E.ttmStartBlocker(normal), '');
+  assert.equal(E.ttmStartBlocker({ ...normal, roscAt: undefined, arrests: 1 }), '');
   assert.equal(E.advancedDeviceAction(normal, 'ttm', true).ok, true);
 
   const control = E.create('exploration', patient);
   const treated = E.create('exploration', patient);
   const device = () => E.advancedDevice(treated, 'ttm');
+  assert.equal(E.ttmStartBlocker(E.create(caseFor(6), patient)), '');
+  assert.equal(E.ttmStartBlocker(treated), '');
   assert.deepEqual(E.advancedDeviceAction(treated, 'ttm', true), { ok: true });
   assert.equal(device().phase, 'cooling');
+  assert.match(E.surfaceTemperatureBlocker(treated, 'warming'), /已有设备控温/);
   E.setEnv(treated, 'warming', true);
   assert.equal(treated.env.warming, 0);
   for (const S of [control, treated]) run(S, 12 * 60);
@@ -165,6 +172,45 @@ function arrest(C) {
   run(restored, 1);
   assert.equal(restored.cost, cost);
   assert.deepEqual(E.advancedDischargeBlockers(restored), []);
+}
+
+{
+  const heatstroke = G.generate(1, 13, ['heatstroke']);
+  const makePostArrestBed = () => {
+    const S = E.create(heatstroke, patient);
+    S.roscAt = S.t;
+    S.gcs = 8;
+    assert.equal(E.allowsRiskyActions(S), false);
+    assert.deepEqual(E.advancedDeviceAction(S, 'ttm', true), { ok: true });
+    return S;
+  };
+
+  const exposed = makePostArrestBed();
+  const initialDrive = exposed.heatstrokeDrive;
+  E.setEnv(exposed, 'heat', true);
+  run(exposed, 60);
+  assert.ok(exposed.temp > 38.5 && !exposed.heatstrokeCooled);
+  runUntil(exposed, S => S.temp <= 38.5, 20 * 60);
+  assert.equal(exposed.env.cooling, 0);
+  assert.equal(exposed.heatstrokeCooled, true);
+  run(exposed, 60);
+  assert.equal(exposed.heatstrokeDrive, initialDrive, '热暴露仍持续时未进入热射病恢复');
+  E.setEnv(exposed, 'heat', false);
+  run(exposed, 60);
+  assert.ok(exposed.heatstrokeDrive < initialDrive, '设备降温达标且离开热环境后热负荷下降');
+
+  const trial = makePostArrestBed();
+  trial.temp = 38.6;
+  trial.heatstrokeDrive = 0.2;
+  assert.deepEqual(E.advancedDeviceAction(trial, 'ttm', 'trial'), { ok: true });
+  runUntil(trial, S => S.temp <= 38.5, 5 * 60);
+  assert.ok(!trial.heatstrokeCooled, '试撤时自然降温未记作设备降温达标');
+  assert.equal(trial.heatstrokeDrive, 0.2);
+  assert.deepEqual(E.advancedDeviceAction(trial, 'ttm', 'restore'), { ok: true });
+  const restored = roundTrip(trial);
+  run(restored, 1);
+  assert.ok(restored.heatstrokeCooled && restored.heatstrokeDrive < 0.2,
+    '旧档已处于低温时，恢复设备控温后识别已达标温度');
 }
 
 {
@@ -286,6 +332,9 @@ function arrest(C) {
 
   assert.deepEqual(E.advancedDeviceAction(aorta, unit, true), { ok: true });
   assert.equal(device(aorta).phase, 'cooling');
+  const conflict = E.ttmStartBlocker(aorta);
+  assert.match(conflict, /已有设备控温/);
+  assert.deepEqual(E.advancedDeviceAction(aorta, 'ttm', true), { ok: false, reason: conflict });
   runUntil(aorta, S => device(S).stableSeconds >= 30, 20 * 60);
   assert.equal(aorta.temp, device(aorta).target);
   assert.ok(!device(aorta).ready);

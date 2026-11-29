@@ -1433,19 +1433,22 @@ function restoreSodiumCorrection(S, saved) {
 }
 
 /* --- 环境与体温处置 --- */
+function surfaceTemperatureBlocker(S, key) {
+  if (key !== 'cooling' && key !== 'warming') return '';
+  if (ADVANCED.temperatureDevice(S)) return '本床已有设备控温或正在复温';
+  if (!Number.isFinite(S.temp)) return '需先取得核心体温读数';
+  if (key === 'cooling' && S.temp <= COOLING_TARGET) return `体温高于 ${COOLING_TARGET}℃ 时可开启物理降温`;
+  if (key === 'warming' && S.temp >= WARMING_TARGET) return `体温低于 ${WARMING_TARGET}℃ 时可开启被动保暖`;
+  return '';
+}
+
 function setEnv(S, key, on) {
   S.env = S.env || {};
   if (key === 'reset') { S.env = makeEnv(); return S.env; }
-  if (on && (key === 'warming' || key === 'cooling') && ADVANCED.temperatureDevice(S)) return S.env;
+  if (on && surfaceTemperatureBlocker(S, key)) return S.env;
   if (on && (key === 'heat' || key === 'cold')) { S.env.heat = 0; S.env.cold = 0; }
-  if (on && key === 'cooling') {
-    if (!(S.temp > COOLING_TARGET)) return S.env;
-    S.env.warming = 0;
-  }
-  if (on && key === 'warming') {
-    if (!Number.isFinite(S.temp) || S.temp >= WARMING_TARGET) return S.env;
-    S.env.cooling = 0;
-  }
+  if (on && key === 'cooling') S.env.warming = 0;
+  if (on && key === 'warming') S.env.cooling = 0;
   S.env[key] = on ? 1 : 0;
   return S.env;
 }
@@ -1940,11 +1943,19 @@ function advancedDeviceReadings(S, id) {
   return '';
 }
 
+function ttmStartBlocker(S) {
+  if (!S.running || S.death || S.discharged || S.dischargeOutcome) return '本例已结束';
+  if (ADVANCED.active(S, 'ttm')) return `${ADVANCED.DEVICES.ttm.name} 已启用`;
+  if (!Number.isFinite(S.temp)) return '需先取得核心体温读数';
+  if (ADVANCED.temperatureDevice(S)) return '本床已有设备控温或正在复温';
+  const indicated = S.rhythm === 'sinus' && (S.roscAt != null || S.arrests > 0) && S.gcs <= 8;
+  return indicated || allowsRiskyActions(S) ? '' : '适用于心脏骤停复苏后仍昏迷的患者';
+}
+
 function advancedDeviceAction(S, id, enable) {
-  if (id === 'ttm' && enable === true && !ADVANCED.active(S, 'ttm')) {
-    if (!Number.isFinite(S.temp)) return { ok: false, reason: '需先取得核心体温读数' };
-    const indicated = S.rhythm === 'sinus' && (S.roscAt != null || S.arrests > 0) && S.gcs <= 8;
-    if (!indicated && !allowsRiskyActions(S)) return { ok: false, reason: '适用于心脏骤停复苏后仍昏迷的患者' };
+  if (id === 'ttm' && enable === true) {
+    const reason = ttmStartBlocker(S);
+    if (reason) return { ok: false, reason };
   }
   if (id === 'aorticBypass') {
     if (enable === true && !ADVANCED.active(S, id)) {
@@ -3049,8 +3060,14 @@ function advancePhysiology(S, dtSec) {
   const prevTemp = S.temp;
   const regulated = temperatureDevice && ADVANCED.active(S, temperatureDevice) &&
     ADVANCED.regulateTemperature(S, temperatureDevice, dtSec, fmt);
+  const temperatureSession = regulated ? S.advancedCare[temperatureDevice] : null;
+  const temperaturePhase = temperatureSession?.phase;
+  if (S.heatstrokeDrive > 0 && S.temp <= COOLING_TARGET &&
+      (temperaturePhase === 'cooling' || temperaturePhase === 'maintaining')) {
+    S.heatstrokeCooled = true;
+  }
   // 复温可能在本步中途完成；停机后的秒数按患者自身的热平衡推进。
-  const passiveSeconds = regulated ? S.t - (S.advancedCare[temperatureDevice].stoppedAt ?? S.t) : dtSec;
+  const passiveSeconds = regulated ? S.t - (temperatureSession.stoppedAt ?? S.t) : dtSec;
   if (passiveSeconds > 0) S.temp = lerp(S.temp, tempT, -Math.expm1(-0.05 * passiveSeconds / 60));
   if (env.cooling && S.temp <= COOLING_TARGET) {
     if (prevTemp > COOLING_TARGET) S.temp = COOLING_TARGET;
@@ -4099,14 +4116,14 @@ const API = {
   setIdentity(p) { IDENTITY = p || null; }, CASES, DRUGS, ACTIONS, TESTS, DELIVERY_DURATION, create, restorePatient, tick, give, acetaminophenExposure, setEnv, finalScore, scoreBreakdown, bp, snapshot,
               orderMedication, accessState, accessOptions, startAccess, accessRemaining,
               REALISM_BONUS, ventilatorSettings, setVentilatorSettings, setVentilatorFlow, oxygenSettings, setOxygenFlow,
-              ADVANCED_DEVICES: ADVANCED.DEVICES, advancedDevice, advancedDeviceAction, advancedDeviceReadings, vaEcmoReadings,
+              ADVANCED_DEVICES: ADVANCED.DEVICES, advancedDevice, advancedDeviceAction, advancedDeviceReadings, ttmStartBlocker, vaEcmoReadings,
               advancedDeviceCost: S => S.deviceCost || 0, advancedDischargeBlockers: ADVANCED.dischargeBlockers,
               eegReading: ADVANCED.eegReading, aorticBypassIndicated, aorticBypassReady, aorticPerfusionStable,
               dischargeCheck, signDischarge, glucoseDischargeTarget, glucoseReviewStatus, potassiumTarget, convulsionSigns, conditionReviewBaseline, conditionReviewChange,
               EXAMS, EXAM_GROUPS, TEST_GROUPS, examine, reports, getReport, knownResults, craniotomyAssessment,
               auscultate, orderTest, pollTests, testValue, chestXrayReports, restoreChestXrayReports,
               computeMap, fmt, endCase, setBleedingRate, restoreBleeding, caseDifficulty, allowsRiskyActions, procedureRisk, procedureRetryBlock, resolveProcedure,
-              benzodiazepineExposure, restoreBenzodiazepines, temperatureStatus, restoreTemperature, infusionDetails, infusionProgress, drugActivity, infusedDrugActivity: drugActivity,
+              benzodiazepineExposure, restoreBenzodiazepines, temperatureStatus, surfaceTemperatureBlocker, restoreTemperature, infusionDetails, infusionProgress, drugActivity, infusedDrugActivity: drugActivity,
               stopInfusion, insulinActivity, triggerVf,
                pumpRate, pumpOrder, pumpEffect, pumpDelivery, pausePump, stopPump, finishPumps, drugPrice, restoreDrugCost,
                coagulation, heparinActivity, activeCirculationSupport,

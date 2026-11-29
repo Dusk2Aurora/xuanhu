@@ -2,7 +2,7 @@
  * 内容回归：14 个病理模块 × {规范治疗, 完全不管}
  *  - 每个模块 5 个不同 seed，各生成 1 例
  *  - 规范治疗：按临床路径给药 → 要求 ≥90% 能出院
- *  - 完全不管：只推进时间 → 要求 100% 恶化（未出院），其中 ≥70% 死亡
+ *  - 完全不管：只推进时间 → 按未经治疗或已接受院前降温的阶段判断恶化
  *  - 同时检查每个模块的导师提示规则是否 ≥2 条
  *
  * 用法：
@@ -402,10 +402,14 @@ function runOne(mod, seed, mode) {
   const S = E.create(caseObj);
   const treat = TREAT[mod] || (() => {});
   const maxSec = MAX_MIN * 60;
+  let peakHeatstrokeLiverInjury = S.heatstrokeLiverInjury ?? 0;
 
   while (S.running && S.t < maxSec) {
     if (mode === 'treat') treat(S, S.t);
     step(S);
+    if (S.heatstrokePresentation === 'postCooling') {
+      peakHeatstrokeLiverInjury = Math.max(peakHeatstrokeLiverInjury, S.heatstrokeLiverInjury);
+    }
     if (!S.death && E.dischargeCheck(S).ok) {
       E.endCase(S, 'discharge', '达到出院标准');
       break;
@@ -420,7 +424,7 @@ function runOne(mod, seed, mode) {
     min: Math.round(S.t / 60),
     cost: Math.round(S.cost),
     score: E.finalScore(S),
-    S,
+    S, peakHeatstrokeLiverInjury,
   };
 }
 
@@ -640,6 +644,79 @@ function checkStandardRescueCare() {
   }
 }
 
+function checkHeatstrokeCourseAndFrequency() {
+  const early = () => E.create(G.generate(1, 13, ['heatstroke']));
+  const advanceUntil = (S, time) => {
+    while (S.running && S.t < time * 60) step(S);
+    assert.equal(S.death, null);
+  };
+  const prompt = early(), delayed = early();
+  assert.equal(prompt.heatstrokePresentation, 'early');
+  assert.ok(prompt.temp > 41 && prompt.hepatotox === 0);
+  for (const patient of [prompt, delayed]) E.give(patient, 'nacl', 1000);
+  E.setEnv(prompt, 'cooling', true);
+  advanceUntil(delayed, 6);
+  E.setEnv(delayed, 'cooling', true);
+  advanceUntil(prompt, 45);
+  advanceUntil(delayed, 45);
+  assert.ok(E.dischargeCheck(prompt).ok && prompt.hepatotox < 0.10);
+  assert.ok(delayed.temp < 37.8 && delayed.hepatotox >= 0.25);
+  assert.ok(E.dischargeCheck(delayed).majorReasons.some(reason => reason.includes('肝功能')));
+  advanceUntil(delayed, 180);
+  assert.ok(E.dischargeCheck(delayed).ok && delayed.coag > 0.90);
+
+  const laterSpec = G.generate(1, 633);
+  const later = E.create(laterSpec, laterSpec.patient);
+  assert.deepEqual(laterSpec.cases, ['heatstroke']);
+  assert.equal(later.heatstrokePresentation, 'postCooling');
+  assert.equal(later.heatstrokePrehospitalTemp, 41.5);
+  assert.ok(later.temp < 37.8 && later.gcs < 14 && later.heatstrokeCooled && !later.env.cooling);
+  assert.ok(E.dischargeCheck(later).majorReasons.some(reason => reason.includes('肝功能')));
+  E.orderTest(later, 'liver');
+  E.orderTest(later, 'coag');
+  E.give(later, 'nacl', 1000);
+  advanceUntil(later, 30);
+  assert.equal(E.reports(later, 'liver')[0].values.hepato, 0.32);
+  assert.ok(E.reports(later, 'coag')[0].values.inr > 1.5);
+  assert.ok(later.hepatotox > 0.40 && later.temp < 37.8);
+  advanceUntil(later, 180);
+  assert.ok(E.dischargeCheck(later).ok && later.coag > 0.90 && later.dialysisUntil < 0);
+  const laterReplay = share.rebuild(share.parse(share.make(later)).data, E);
+  assert.deepEqual(laterReplay.cas.admission, laterSpec.admission);
+  assert.equal(laterReplay.heatstrokePresentation, 'postCooling');
+
+  const oldReplay = share.rebuild({ c: 'gen', g: 7, d: 1, s: 91 }, E);
+  assert.deepEqual(oldReplay.cas.cases, ['heatstroke']);
+  assert.equal(oldReplay.cas.init.temp, 41.4);
+  assert.match(oldReplay.cas.complaint, /持续暴露约四小时/);
+  assert.equal(oldReplay.heatstrokePresentation, undefined);
+  assert.notDeepEqual(G.generate(1, 91).cases, oldReplay.cas.cases);
+
+  const intake = require('../prototype/intake.js');
+  const ed = E.create(G.generate(6, 276));
+  assert.equal(ed.heatstrokePresentation, 'postCooling');
+  assert.deepEqual(intake.view(ed).known, []);
+  assert.ok(intake.ask(ed, 'ems', 'prehospital').evidence.some(entry => /41\.5℃.*物理降温/.test(entry.text)));
+
+  const frequencies = { heatstroke: [0, 0], highK: [0, 0] };
+  for (let difficulty = 1; difficulty <= 6; difficulty++) {
+    for (let seed = 0; seed < 1000; seed++) {
+      const previous = G.generateVersion(difficulty, seed, 7);
+      const current = G.generate(difficulty, seed);
+      for (const [id, counts] of Object.entries(frequencies)) {
+        counts[0] += Number(previous.cases.includes(id));
+        counts[1] += Number(current.cases.includes(id));
+      }
+      if (previous.cases.some(id => Object.hasOwn(frequencies, id))) continue;
+      assert.deepEqual(current.cases, previous.cases);
+      assert.deepEqual(current.patient, previous.patient);
+    }
+  }
+  const ratio = id => frequencies[id][1] / frequencies[id][0];
+  assert.ok(ratio('heatstroke') > 0.43 && ratio('heatstroke') < 0.73);
+  assert.ok(ratio('highK') > 0.68 && ratio('highK') < 0.84);
+}
+
 function checkCombinedDischarge() {
   const runCare = (S, limit) => {
     while (S.running && S.t < limit && !E.dischargeCheck(S).ok) {
@@ -672,6 +749,7 @@ function checkCombinedDischarge() {
 if (require.main === module) {
   checkEmergencyCases();
   checkStandardRescueCare();
+  checkHeatstrokeCourseAndFrequency();
   checkCombinedDischarge();
   for (const sub of substances.ALL) {
     const exposure = sub.cls === '病毒' || sub.cls === '细菌';
@@ -718,25 +796,30 @@ if (require.main === module) {
     const treatRuns = SEEDS.map(s => runOne(m.id, s, 'treat'));
     const noneRuns = SEEDS.map(s => runOne(m.id, s, 'none'));
     const treatOk = treatRuns.filter(r => r.outcome === '出院').length;
-    const noneBad = noneRuns.filter(r => r.outcome !== '出院').length;
-    const noneDead = noneRuns.filter(r => r.outcome === '死亡').length;
+    const untreated = noneRuns.filter(r => r.S.heatstrokePresentation !== 'postCooling');
+    const previouslyCooled = noneRuns.filter(r => r.S.heatstrokePresentation === 'postCooling');
+    const noneBad = untreated.filter(r => r.outcome !== '出院').length;
+    const noneDead = untreated.filter(r => r.outcome === '死亡').length;
+    // 入院前已降温的热射病可最终恢复。仍要观察降温后的肝功能继续恶化。
+    const lateCourseFailures = previouslyCooled.filter(r => r.peakHeatstrokeLiverInjury < 0.40);
     /* 少数病理在 6 小时观察窗内「不处理也不会死」（低钠、甲减危象属于慢性恶化），
        对它们只要求不放任出院，不强制死亡比例 */
     const SLOW_DEATH = ['hyponatremia', 'myxedema'];
     const needDeath = SLOW_DEATH.includes(m.id) ? 0 : 0.7;
     const ok = treatOk / SEEDS.length >= 0.9
-            && noneBad === SEEDS.length
-            && noneDead / SEEDS.length >= needDeath
+            && noneBad === untreated.length
+            && noneDead >= untreated.length * needDeath
+            && lateCourseFailures.length === 0
             && hintCount >= 2;
     if (!ok) pass = false;
 
     rows.push({
       id: m.id, name: m.name, hintCount, needDeath,
       treatOk, treatN: SEEDS.length,
-      noneBad, noneDead, noneN: SEEDS.length,
+      noneBad, noneDead, noneN: untreated.length,
       treatAvg: Math.round(treatRuns.reduce((s, r) => s + r.min, 0) / treatRuns.length),
       noneAvg: Math.round(noneRuns.reduce((s, r) => s + r.min, 0) / noneRuns.length),
-      ok, treatRuns, noneRuns,
+      ok, treatRuns, noneRuns, untreated, lateCourseFailures,
     });
   }
 
@@ -758,7 +841,7 @@ if (require.main === module) {
       pad(r.name, 22) +
       pad(r.hintCount + ' 条', 10) +
       pad(`${r.treatOk}/${r.treatN}（${Math.round(r.treatOk / r.treatN * 100)}%）`, 16) +
-      pad(`${r.noneBad}/${r.noneN}（${Math.round(r.noneBad / r.noneN * 100)}%）`, 16) +
+      pad(r.noneN ? `${r.noneBad}/${r.noneN}（${Math.round(r.noneBad / r.noneN * 100)}%）` : '—', 16) +
       pad(`${r.noneDead}/${r.noneN}`, 11) +
       pad(r.treatAvg + ' min', 11) +
       (r.ok ? 'PASS' : 'FAIL')
@@ -778,8 +861,10 @@ if (require.main === module) {
     for (const r of fails) {
       for (const x of r.treatRuns.filter(x => x.outcome !== '出院'))
         console.log(`  [治疗失败] ${r.id} seed=${x.seed} → ${x.outcome}（${x.min} min）${x.reason}`);
-      for (const x of r.noneRuns.filter(x => x.outcome === '出院'))
+      for (const x of r.untreated.filter(x => x.outcome === '出院'))
         console.log(`  [自然病程过轻] ${r.id} seed=${x.seed} → 未处理也出院（${x.min} min）`);
+      for (const x of r.lateCourseFailures)
+        console.log(`  [院前降温后病程过轻] ${r.id} seed=${x.seed} → 未见预期的迟发肝损`);
       if (r.noneDead / r.noneN < r.needDeath)
         console.log(`  [致死率不足] ${r.id} 只死 ${r.noneDead}/${r.noneN}`);
       if (r.hintCount < 2) console.log(`  [导师规则不足] ${r.id} 只有 ${r.hintCount} 条`);

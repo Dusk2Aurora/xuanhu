@@ -17,7 +17,7 @@ const DEVICES = Object.freeze({
     description: '连续观察脑电背景和发作样活动，为复评意识障碍和识别隐匿发作提供线索。' }),
   ttm: Object.freeze({ name: '亚低温治疗', startCost: 1800, hourlyCost: 250, coverage: 'partial',
     trialDescription: '暂缓控温，观察核心体温',
-    description: '心脏骤停复苏后仍昏迷时，可进行设备控温。降温、维持和受控复温均由模拟时钟推进。' }),
+    description: '用于心脏骤停恢复自主循环后仍不能遵从指令的患者。本设备模拟选择较低目标温度的方案，通常维持在 34℃，结束时受控复温。热射病的全身快速降温在「体温处置」中。' }),
   aorticBypass: Object.freeze({ name: '手术室体外循环与控温准备', startCost: 2400, hourlyCost: 450, coverage: 'partial',
     trialDescription: '暂缓术前控温，观察体温与灌注',
     description: '用于需要处理主动脉弓的 A 型夹层。手术团队准备体外循环和脑保护，待模拟术前温度及灌注稳定后开始修复，术后受控复温。' }),

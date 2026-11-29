@@ -443,13 +443,23 @@ async function testEmergencyAlerts(browser) {
         const continued = await assertClockAdvance(page, await state(page), 13.4);
         assert.equal(continued.selectedSpeed, '32');
         await page.evaluate(message => {
-          window.emergencyFixture = { ...window.emergencyFixture, phase: 'critical', message };
+          window.emergencyFixture = { ...window.emergencyFixture, phase: 'critical', phaseSince: 0.4, message };
           window.advanceSimulation(420);
         }, critical);
         const upgraded = await state(page);
         assert.ok(Math.abs(upgraded.clocks[1] - continued.clocks[1] - 0.2) < 0.00001);
         assert.equal(upgraded.selectedSpeed, '1');
         assert.ok(upgraded.toast.includes('床位 2：' + critical));
+
+        await page.locator('#ff').click();
+        await page.evaluate(message => {
+          window.emergencyFixture = { ...window.emergencyFixture, phaseSince: 30.4, message };
+          window.advanceSimulation(420);
+        }, critical);
+        const renewed = await state(page);
+        assert.ok(Math.abs(renewed.clocks[1] - upgraded.clocks[1] - 0.2) < 0.00001);
+        assert.equal(renewed.selectedSpeed, '1');
+        assert.ok(renewed.toast.includes('床位 2：' + critical));
 
         await page.locator('#bedBar').click();
         const bed = page.locator('#sheet.on').getByRole('button', { name: /床位 2/ });
@@ -467,6 +477,62 @@ async function testEmergencyAlerts(browser) {
   }
 }
 
+async function testArrestRhythmChange(browser) {
+  await withWard(browser, async page => {
+    await page.evaluate(() => {
+      window.__LIFE_GAME.beds[1].S.rhythm = 'pea';
+      window.advanceSimulation(420);
+    });
+    assert.match((await state(page)).toast, /床位 2：有组织心电活动伴循环恶化/);
+    await page.locator('#ff').click();
+    await page.evaluate(() => {
+      window.__LIFE_GAME.beds[1].S.rhythm = 'vf';
+      window.advanceSimulation(420);
+    });
+    const stopped = await state(page);
+    assert.deepEqual(stopped.clocks, [0, 0]);
+    assert.equal(stopped.selectedSpeed, '1');
+    assert.match(stopped.toast, /床位 2：室颤/);
+  });
+}
+
+async function testBackgroundDeaths(browser) {
+  await withWard(browser, async page => {
+    await page.locator('#ff').click();
+    await page.evaluate(() => {
+      const { beds, E } = window.__LIFE_GAME;
+      const first = beds[1].S;
+      const second = E.create('dka', { name: '测试丙' });
+      beds.push({ S: second });
+      const tick = E.tick;
+      E.tick = (bed, seconds) => {
+        tick(bed, seconds);
+        if (bed === first || bed === second) {
+          E.endCase(bed, 'death', '循环衰竭（持续严重低灌注）', { underlyingCause: '心脏压塞' });
+        }
+      };
+      window.advanceSimulation(420);
+    });
+    const stopped = await state(page);
+    assert.deepEqual(stopped.clocks, [0.2]);
+    assert.equal(stopped.selectedSpeed, '1');
+    assert.match(stopped.toast, /床位 2 · 测试乙 · 死亡/);
+    assert.match(stopped.toast, /床位 3 · 测试丙 · 死亡/);
+
+    const records = () => page.evaluate(() => JSON.parse(localStorage.getItem('life.records')));
+    const results = await records();
+    assert.equal(results.length, 2);
+    assert.equal(new Set(results.map(record => record.recordId)).size, 2);
+    for (const record of results) {
+      assert.equal(record.死因, '循环衰竭（持续严重低灌注）');
+      assert.equal(record.基础病因, '心脏压塞');
+    }
+    await page.reload();
+    assert.deepEqual((await state(page)).clocks, [0.2]);
+    assert.deepEqual(await records(), results);
+  });
+}
+
 async function main() {
   const browser = await launchBrowser();
   try {
@@ -474,7 +540,9 @@ async function main() {
     await testGlucoseReview(browser);
     await testConditionReview(browser);
     await testEmergencyAlerts(browser);
-    console.log('pause, glucose, condition review and emergency alert UI passed');
+    await testArrestRhythmChange(browser);
+    await testBackgroundDeaths(browser);
+    console.log('pause, glucose, condition review, emergency alerts and background death UI passed');
   } finally {
     await browser.close();
   }

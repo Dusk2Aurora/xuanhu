@@ -78,6 +78,7 @@ async function main() {
     }));
     assert.equal(records.length, 1, '一次出院应写入一份病历');
     assert.equal(records[0].结局, '出院');
+    assert.equal(records[0].结局说明, undefined);
     assert.ok(records[0].入院记录.chief.sourceLabel);
     assert.ok(Number.isFinite(records[0].入院记录.vitals.hr));
     assert.ok(entries.some(e => e.cured > 0), '手册应保存治愈记录');
@@ -103,6 +104,28 @@ async function main() {
       return [S.caseId, S.patient.name, S.running, S.given?.length || 0];
     });
     assert.deepEqual(resumed, ['hyperkalemia', records[0].患者, true, 0]);
+    // 真实的无脉性室速开局，经除颤与五分钟留观后沿用普通出院判定。
+    await page.evaluate(() => window.__LIFE_GAME.startCase(window.CASEGEN.generate(7, 67), true, 7));
+    await page.locator('#admissionIntro').click();
+    const recovered = await page.evaluate(() => {
+      const { E, S } = window.__LIFE_GAME;
+      if (S.rhythm !== 'pulseless_vt') throw Error('病例应以无脉性室速入床');
+      E.ACTIONS.defib.apply(S);
+      E.orderTest(S, 'cxr');
+      for (let i = 0; i < 302; i++) {
+        E.tick(S, 1);
+        window.CASEGEN.step(S, 1, E);
+      }
+      return Number.isFinite(S.roscAt) && E.dischargeCheck(S).ok && !S.tests.cxr.done;
+    });
+    assert.ok(recovered);
+    if (await warning.isVisible()) await warning.click();
+    await page.locator('#btnMenu').click();
+    await rows.filter({ hasText: '办理出院' }).click();
+    await page.locator('#detail.on').getByText('复苏成功，转入监护', { exact: true }).waitFor();
+    const record = await page.evaluate(() => JSON.parse(localStorage.getItem('life.records'))[0]);
+    assert.equal(record.结局, '出院');
+    assert.equal(record.结局说明, '复苏成功，转入监护');
     assert.deepEqual(errors, []);
     console.log('高钾教学病例通过：办理出院，刷新后保留一份病历和手册记录。');
   } finally {

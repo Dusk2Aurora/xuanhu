@@ -1706,6 +1706,41 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
   advance(circulation, 60);
   assert.equal(circulation.criticalCondition?.deadline, circulation.t + 120);
 
+  const partialRecovery = makeBed();
+  partialRecovery.vol = 1;
+  E.tick(partialRecovery, 1);
+  advance(partialRecovery, 60);
+  const partialDeadline = partialRecovery.criticalCondition.deadline;
+  partialRecovery.vol = 2.26;
+  E.tick(partialRecovery, 1);
+  assert.ok(partialRecovery.map >= 30 && partialRecovery.map < 45);
+  assert.equal(partialRecovery.severeHypotensionSince, null);
+  assert.equal(partialRecovery.criticalCondition?.deadline, partialDeadline);
+  advance(partialRecovery, partialDeadline - partialRecovery.t);
+  assert.equal(partialRecovery.death?.t, partialDeadline);
+
+  const recurrent = makeBed();
+  recurrent.vol = 2.4;
+  recurrent.insult.shock = 30;
+  advance(recurrent, 10);
+  const firstWindow = recurrent.criticalCondition;
+  recurrent.vol = 2.9;
+  advance(recurrent, 10);
+  assert.equal(recurrent.criticalCondition?.phase, 'warning');
+  recurrent.vol = 2.4;
+  E.tick(recurrent, 1);
+  assert.equal(recurrent.criticalCondition?.deadline, firstWindow.deadline + 10);
+  assert.equal(recurrent.criticalCondition?.phaseSince, firstWindow.phaseSince);
+  recurrent.vol = 2.9;
+  advance(recurrent, 40);
+  assert.equal(recurrent.criticalCondition?.phase, 'warning');
+  recurrent.vol = 2.35;
+  E.tick(recurrent, 1);
+  assert.equal(recurrent.criticalCondition?.deadline, recurrent.t + 120);
+  assert.equal(recurrent.criticalCondition?.phaseSince, recurrent.t);
+  assert.deepEqual(recurrent.events.filter(event => event.id === 'condition-critical-shock').map(event => event.t),
+    [firstWindow.phaseSince, recurrent.t]);
+
   const acidosis = makeBed({ hco3: 6 });
   acidosis.insult.acid = 2.25;
   E.tick(acidosis, 1);

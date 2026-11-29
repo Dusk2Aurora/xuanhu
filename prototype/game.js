@@ -2027,7 +2027,7 @@ function dischargeMenuRows(patient, assessment) {
         { n: '结束并查看本次记录', tag: '释放探索床位', amt: '确认', run: () => {
           if (!hasCurrentWard()) return;
           patient.running = false;
-          settleBeds();
+          showWardNotices(settleBeds());
         } },
         { n: '继续探索', tag: '', amt: '返回', run: openBedsideMenu },
       ], patient);
@@ -2045,7 +2045,7 @@ function dischargeMenuRows(patient, assessment) {
       const current = E.dischargeCheck(patient);
       if (assessment.ok && current.ok) {
         E.endCase(patient, 'discharge', '达到出院标准');
-        settleBeds();
+        showWardNotices(settleBeds());
         return;
       }
       if (isEDIntake(patient)) {
@@ -2089,7 +2089,7 @@ function confirmSignedDischarge(patient) {
     { n: '取消', tag: '', amt: '', run: openBedsideMenu },
     { n: '确认签字出院', tag: '', amt: '', run: () => {
       if (!hasCurrentWard() || !realismRules.signedDischarge) return;
-      if (E.signDischarge(patient)) settleBeds();
+      if (E.signDischarge(patient)) showWardNotices(settleBeds());
     } },
   ], patient);
 }
@@ -2497,7 +2497,7 @@ function openRecords() {
   if (!list.length) rows.push({ n:'还没有病历', tag:'完成一例后自动归档', amt:'', run: () => {} });
   for (const r of list) {
     rows.push({
-      n: escapeHtml(r.病例名), tag: `${escapeHtml(r.结局)} · ${escapeHtml(r.耗时)} 分钟`, amt: escapeHtml(r.评分 ?? '—') + ' 分',
+      n: escapeHtml(r.病例名), tag: `${escapeHtml(r.结局说明 || r.结局)} · ${escapeHtml(r.耗时)} 分钟`, amt: escapeHtml(r.评分 ?? '—') + ' 分',
       run: () => openCaseRecord(r),
     });
   }
@@ -2623,16 +2623,17 @@ function collectEmergencyAlerts() {
   for (const [index, { S: patient }] of beds.entries()) {
     if (!patient.running) continue;
     if (E.isArrest(patient)) {
-      if (patient._arrestAlerted) continue;
-      patient._arrestAlerted = true;
+      if (patient._arrestAlerted === patient.rhythm) continue;
+      patient._arrestAlerted = patient.rhythm;
     } else {
       if (patient._arrestAlerted) delete patient._arrestAlerted;
       const condition = patient.criticalCondition;
       if (!condition) continue;
       const shown = patient._conditionAlerts ??= {};
       const phase = `${condition.id}:${condition.phase}`;
-      if (shown[phase] === condition.since) continue;
-      shown[phase] = condition.since;
+      const phaseSince = condition.phaseSince ?? condition.since;
+      if (shown[phase] === phaseSince) continue;
+      shown[phase] = phaseSince;
     }
     alerts.push({ patient, message: `床位 ${index + 1}：${bedEmergencyMessage(patient)}`, urgent: true });
   }
@@ -2650,12 +2651,13 @@ function loop(ts) {
     }));
     let emergencyAlerts = collectEmergencyAlerts();
     let observationEnd = observation && (emergencyAlerts[0] ?? observationStopReason());
-    const adv = emergencyAlerts.length || observationEnd ? 0 : !observation
+    let deathOccurred = beds.some(({ S: patient }) => patient.death);
+    const adv = emergencyAlerts.length || observationEnd || deathOccurred ? 0 : !observation
       ? dt * speed
       : Math.min(dt * 1200, 20);
     acc += adv;
     let accessFinished = false;
-    while (acc >= 0.2 && !observationEnd && !emergencyAlerts.length) {
+    while (acc >= 0.2 && !observationEnd && !emergencyAlerts.length && !deathOccurred) {
       for (const { S: patient } of beds) {
         if (!patient.running) continue;
         const attempt = patient.vascularAccess?.attempt;
@@ -2669,6 +2671,7 @@ function loop(ts) {
           }
         }
         if (window.CASEGEN) CASEGEN.step(patient, 0.2, E);   // 病理模块的病程推进
+        deathOccurred ||= !!patient.death;
       }
       acc -= 0.2;
       emergencyAlerts = collectEmergencyAlerts();
@@ -2688,24 +2691,27 @@ function loop(ts) {
       if (checkGroup) openTestGroup(S, checkGroup);
       if (reportsOpen) refreshOpenReports();
     }
-    let reviewMessage = '';
+    const notices = [...emergencyAlerts];
     if (observation && (observationEnd || (observation.kind === 'steady' && E.dischargeCheck(S).ok))) {
       if (observation.kind !== 'steady') {
-        reviewMessage = finishReview(observationEnd);
+        notices.splice(0, emergencyAlerts.length ? 1 : 0,
+          { message: finishReview(observationEnd), urgent: observationEnd.urgent });
       } else {
         stopObservation();
         saveGame();
-        if (!emergencyAlerts.length) toast(observationEnd?.message ?? '已达到出院标准，留观快进已结束', observationEnd?.urgent);
+        if (!emergencyAlerts.length) notices.push({
+          message: observationEnd?.message ?? '已达到出院标准，留观快进已结束', urgent: observationEnd?.urgent,
+        });
       }
     }
-    if (emergencyAlerts.length) {
+    if (emergencyAlerts.length || deathOccurred) {
       acc = 0;
       if (speed !== 1) resetSpeed();
       if (!observationEnd) saveGame();
     }
-    settleBeds();
+    notices.push(...settleBeds());
     if (!beds.length) {
-      if (reviewMessage) toast(reviewMessage, observationEnd?.urgent);
+      showWardNotices(notices);
       ecg.pause(); silenceMonitor(); requestAnimationFrame(loop); return;
     }
     const warnings = new Set(emergencyAlerts.map(alert => alert.patient));
@@ -2750,11 +2756,9 @@ function loop(ts) {
       if (canvas) ecg.draw(canvas);
     }
     pumpSound(ts, warnings, rPeak, inLobby);
-    if (reviewMessage || emergencyAlerts.length) {
+    if (notices.length) {
       renderHUD();
-      const messages = emergencyAlerts.map(alert => alert.message);
-      if (reviewMessage) messages.splice(0, 1, reviewMessage);
-      toast(messages.map(escapeHtml).join('<br>'), observationEnd?.urgent || emergencyAlerts.length > 0);
+      showWardNotices(notices);
     }
   }
   requestAnimationFrame(loop);
@@ -3100,6 +3104,11 @@ function toast(msg, urgent) {
   toastTimer = setTimeout(() => t.classList.remove('on'), 2600);
 }
 
+function showWardNotices(notices) {
+  if (notices.length) toast(notices.map(({ message }) => escapeHtml(message)).join('<br>'),
+    notices.some(({ urgent }) => urgent));
+}
+
 // 老存档没有床旁回执标记，仅从能辨认的医嘱、查体及报告回执恢复首诊记录。
 function bedsideLogMessage(entry, ed) {
   const [stamp, text, status, , reportId, receipt, deduction] = entry;
@@ -3218,10 +3227,11 @@ function switchBed(patient) {
 
 function settleBeds() {
   const finished = beds.filter(b => !b.S.running);
-  if (!finished.length || !hasCurrentWard()) return;
+  if (!finished.length || !hasCurrentWard()) return [];
 
   const inLobby = lobbyIsActive();
   const wardCount = beds.length;
+  const notices = [];
   let review;
   for (const b of finished) {
     const st = b.S;
@@ -3230,8 +3240,9 @@ function settleBeds() {
     const recap = st.cas.exploration ? {} : archiveCase(st, wardCount);
     if (st === S) {
       review = { st, ...recap };
-    } else {
-      toast(`床位 ${beds.indexOf(b) + 1} · ${escapeHtml(st.patient.name)} · ${caseOutcomeLabel(st)}`, !st.discharged);
+    }
+    if (st !== S || inLobby) {
+      notices.push({ message: `床位 ${beds.indexOf(b) + 1} · ${st.patient.name} · ${caseOutcomeLabel(st)}`, urgent: !st.discharged });
     }
   }
   const nextBed = beds.slice(activeIdx + 1).find(b => b.S.running);
@@ -3263,6 +3274,7 @@ function settleBeds() {
     if ($('#lobby').style.display === 'flex') showLobby();
   }
   writeWard(beds, activeIdx, newStorageRevision());
+  return notices;
 }
 
 /* ---------------- 统计面板 ---------------- */
@@ -3538,6 +3550,8 @@ function archiveCase(st, wardCount) {
     诊断: name,
     热射病入院阶段: { early: '早期高热期', postCooling: '院前已降温，器官损伤期' }[st.heatstrokePresentation],
     结局: caseOutcomeLabel(st),
+    结局说明: st.discharged && !st.cas.exploration && Number.isFinite(st.roscAt) &&
+      (!st.dischargeOutcome || st.dischargeOutcome.status === 'normal') ? '复苏成功，转入监护' : undefined,
     签字评估: st.dischargeOutcome,
     耗时: min,
     费用: bill.total,
@@ -3653,7 +3667,7 @@ function openCaseRecord(r, retryCase = archivedCaseRetry(r)) {
     if (remaining.length) summary.push(['未达标项', remaining.join('；')]);
   }
   if (r.新成就?.length) summary.push(['新成就', r.新成就.join('、')]);
-  const outcomeTitle = r.结局 === '出院' ? '患者出院' : r.结局 === '死亡' ? '患者死亡' : r.结局;
+  const outcomeTitle = r.结局说明 || (r.结局 === '出院' ? '患者出院' : r.结局 === '死亡' ? '患者死亡' : r.结局);
   openDetail(outcomeTitle, [r.患者, r.时间].filter(Boolean).join(' · '), [], '');
   const detail = $('#detail');
   detail.classList.add('case-review', ok ? 'case-review-success' : 'case-review-failure');
@@ -3988,7 +4002,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.60.1';
+const APP_VERSION = '1.60.2';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -5070,6 +5084,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.60.2', notes: ['修正危重患者部分改善、稳定后复发和 VA-ECMO 撤除时的抢救计时。', '复苏后达标结算显示「复苏成功，转入监护」，沿用原有评分与成就。'] },
   { v: '1.60.1', notes: ['缩短床旁和床位列表中的危急状态标签，详细操作提示保留在告警中。'] },
   { v: '1.60.0', notes: ['严重低灌注、缺氧及中枢衰竭持续时会发出预警，快进恢复到 1×，为抢救留出时间。死亡结算分别记录直接机制与可追溯的基础病因。', '操作菜单新增独立的「高级支持」折叠分类。首次打开时所有分类收起，手动展开后保留选择。', '亚低温面板移除热射病降温快捷入口，治疗性血浆置换面板移除「查看本床报告」。', '修复术语表连续输入时搜索框失去焦点的问题。'] },
   { v: '1.59.8', notes: ['会诊码只分享病例开局，长时间治疗后也可用短码从头接诊。', '操作按用途折叠，中央脉搏移到检查中的床旁查体。', '心律病例稳定后可直接出院。临时起搏需有适应证，已起搏的患者按生命体征评估。'] },
@@ -5450,7 +5465,7 @@ if (S) showAdvice(false);
 if (beds.length > 1) flashBedBar(3000);
 showLobby();
 bindDialogFocus();
-settleBeds();
+showWardNotices(settleBeds());
 saveGame();
 window.addEventListener('pagehide', saveGame);
 /* 设置了在线版地址：启动时提示（不强制跳转，避免断网就进不去） */

@@ -670,6 +670,65 @@ function roundTrip(S) {
 }
 
 {
+  const makeArrest = () => bed({ rhythm: 'asystole', asystoleInsult: 4.1 });
+  const briefSupport = makeArrest();
+  run(briefSupport, 70);
+  act(briefSupport, 'vaEcmo');
+  run(briefSupport, 15);
+  const resumed = roundTrip(briefSupport);
+  act(resumed, 'vaEcmo', false);
+  run(resumed, 19);
+  E.tick(resumed, 1);
+  assert.equal(resumed.death?.t, 105, '短暂有效灌注暂停原有抢救窗口，撤机后继续计时');
+  assert.equal(resumed.arrestStartedAt, 0);
+
+  const lastingSupport = makeArrest();
+  run(lastingSupport, 70);
+  act(lastingSupport, 'vaEcmo');
+  run(lastingSupport, 120);
+  assert.equal(E.hasPulse(lastingSupport), false, '体外循环持续时仍无自主循环');
+  const saved = JSON.parse(JSON.stringify({ ...lastingSupport, cas: undefined }));
+  const legacySave = { ...saved };
+  delete legacySave.arrestLowPerfusionSeconds;
+  delete legacySave.arrestStablePerfusionSeconds;
+  for (const S of [restore(lastingSupport, saved), restore(lastingSupport, legacySave)]) {
+    act(S, 'vaEcmo', false);
+    run(S, 89);
+    E.tick(S, 1);
+    assert.equal(S.death?.t, 280, '持续充分灌注后撤机，保留完整抢救窗口');
+    assert.equal(S.arrestStartedAt, 0);
+  }
+}
+
+{
+  const toxic = bed({ tca: 0.8 });
+  run(toxic, 60);
+  const onset = toxic.events.find(event => event.id === 'vf').t;
+  assert.equal(toxic.arrestStartedAt, onset);
+  const saved = JSON.parse(JSON.stringify({ ...toxic, cas: undefined }));
+  const unknownCause = { ...saved, arrestUnderlyingCause: null };
+  assert.equal(restore(toxic, unknownCause).arrestUnderlyingCause, null, '新版保留发作时未确认的病因');
+  delete unknownCause.arrestStartedAt;
+  delete unknownCause.arrestLowPerfusionSeconds;
+  delete unknownCause.arrestStablePerfusionSeconds;
+  unknownCause._vfMin = 0;
+  const legacy = restore(toxic, unknownCause);
+  assert.equal(legacy.arrestStartedAt, onset, '旧档优先使用本次室颤的现场记录');
+  for (const S of [toxic, legacy]) {
+    while (S.running && S.t < 600) E.tick(S, 1);
+    assert.equal(S.death?.underlyingCause, '三环类抗抑郁药过量');
+  }
+
+  const admittedInArrest = bed({ rhythm: 'pulseless_vt', ventricularRate: 190 });
+  act(admittedInArrest, 'vaEcmo');
+  run(admittedInArrest, 30);
+  assert.ok(admittedInArrest._vfMin * 60 < admittedInArrest.t);
+  const admittedSave = JSON.parse(JSON.stringify({ ...admittedInArrest, cas: undefined }));
+  delete admittedSave.arrestStartedAt;
+  assert.equal(restore(admittedInArrest, admittedSave).arrestStartedAt, 0, '入院即骤停的旧档从初始病例恢复起点');
+}
+
+{
   const S = bed();
   FINANCE.initInsurance(S, '异地自费');
   S.ins.oopCap = 10000;

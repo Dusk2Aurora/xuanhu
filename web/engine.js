@@ -1017,7 +1017,8 @@ function create(caseId, identity = IDENTITY) {
     log: [], tests: {}, labSnap: {}, labPrevious: {}, lungExam: { latest: null, previous: null }, xrayReports: [],
     diagnosticReports: [],
     death: null, discharged: false, dischargeOutcome: null,
-    criticalCondition: null, criticalCourses: {}, arrestStartedAt: null,
+    criticalCondition: null, criticalCourses: {}, arrestStartedAt: null, arrestUnderlyingCause: null,
+    arrestLowPerfusionSeconds: 0, arrestStablePerfusionSeconds: 0,
     delivered: false, deliveryStartedAt: null, deliveryAt: null,
     tpeBurdenRelief: 0,
     caProtectUntil: -1, dialysisUntil: -1, o2: 0, fio2: ROOM_AIR_OXYGEN, oxygenFlow: 0, mapBoost: 0,
@@ -1114,6 +1115,7 @@ function create(caseId, identity = IDENTITY) {
     S.death = null; S.discharged = false; S.running = true;
     S.criticalCondition = null; S.criticalCourses = {};
     S.arrestStartedAt = isArrest(S) ? S.t : null;
+    S.arrestLowPerfusionSeconds = 0; S.arrestStablePerfusionSeconds = 0;
     if (S.severeHypotensionSince != null) S.severeHypotensionSince = S.t;
     if (S.severeHypoxemiaSince != null) S.severeHypoxemiaSince = S.t;
   })();
@@ -3375,6 +3377,7 @@ const CRITICAL_WARNING_FRACTION = 0.75;
 const CRITICAL_RESPONSE_SECONDS = 120;
 const CRITICAL_STABLE_SECONDS = 30;
 const ARREST_RESPONSE_SECONDS = 90;
+const ARREST_STABLE_SECONDS = 30;
 const CRITICAL_CAUSES = [
   ['shock', 30, '循环灌注不足'],
   ['dysoxia', 25, '组织氧输送不足'],
@@ -3404,6 +3407,7 @@ function deathUnderlyingCause(S, mechanism) {
     if (S.k > 7.4 && S.t >= S.caProtectUntil) return '重度高钾血症';
     if (S.k < 2.6) return '重度低钾血症';
     if (S.temp < 30) return '重度低体温';
+    if (S.tca > 0.45) return '三环类抗抑郁药过量';
     if (S.stemi > 0.6 && !S.reperfused) return '持续心肌缺血';
   }
   if (S.tensionPTX > 0.45) return '张力性气胸';
@@ -3417,6 +3421,10 @@ function deathUnderlyingCause(S, mechanism) {
   if (S.vol < 3.2) return S.bleedRate > 0 && !S.bleedStopped ? '失血性休克' : '低血容量性休克';
   if (S.hepatotox >= 0.95 && S.coag < 0.35 && S.map < 45) return '暴发性肝衰竭';
   return null;
+}
+
+function arrestPerfusionInadequate(S) {
+  return S.map < 45 || S.do2 < 0.80 * Math.max(120, S.do2Crit);
 }
 
 function advanceCriticalCondition(S, dtSec) {
@@ -3459,10 +3467,18 @@ function advanceCriticalCondition(S, dtSec) {
       if (course.deadline != null) course.deadline += dtSec;
       if (course.stableSince != null) course.stableSince += dtSec;
     }
-    const arrestFatal = ins.dysoxia > 12 || (S.rhythm === 'asystole' && S.asystoleInsult > 4);
-    const perfusionInadequate = S.map < 45 || S.do2 < 0.80 * criticalDelivery;
-    if (arrestFatal && perfusionInadequate && S.t - S.arrestStartedAt + 1e-7 >= ARREST_RESPONSE_SECONDS) {
-      endCase(S, 'death', '心脏骤停，复苏失败', { underlyingCause: S.arrestUnderlyingCause });
+    const arrestSeconds = clamp(S.t - S.arrestStartedAt, 0, dtSec);
+    if (arrestPerfusionInadequate(S)) {
+      S.arrestStablePerfusionSeconds = 0;
+      S.arrestLowPerfusionSeconds = Math.min(ARREST_RESPONSE_SECONDS, S.arrestLowPerfusionSeconds + arrestSeconds);
+      const arrestFatal = ins.dysoxia > 12 || (S.rhythm === 'asystole' && S.asystoleInsult > 4);
+      if (arrestFatal && S.arrestLowPerfusionSeconds + 1e-7 >= ARREST_RESPONSE_SECONDS) {
+        endCase(S, 'death', '心脏骤停，复苏失败', { underlyingCause: S.arrestUnderlyingCause });
+      }
+    } else {
+      S.arrestStablePerfusionSeconds = Math.min(ARREST_STABLE_SECONDS, S.arrestStablePerfusionSeconds + arrestSeconds);
+      // 短暂改善只暂停计时，持续恢复灌注才重新获得完整抢救窗口。
+      if (S.arrestStablePerfusionSeconds + 1e-7 >= ARREST_STABLE_SECONDS) S.arrestLowPerfusionSeconds = 0;
     }
     return;
   }
@@ -3482,8 +3498,9 @@ function advanceCriticalCondition(S, dtSec) {
     if (id === 'hypox') progress = Math.max(progress, severeHypoxemia);
 
     let course = courses[id];
-    const warning = progress >= CRITICAL_WARNING_FRACTION;
-    const critical = progress >= 1 && terminalPhysiology[id];
+    // Exposure starts a rescue window. Once started, recovery is judged by terminal physiology.
+    const critical = terminalPhysiology[id] && (progress >= 1 || course?.deadline != null);
+    const warning = critical || progress >= CRITICAL_WARNING_FRACTION;
     if (course && !critical) {
       course.stableSince ??= S.t;
       // 险情在临界值附近短暂反复时，只有再次恶化的时段继续消耗窗口。
@@ -3498,12 +3515,15 @@ function advanceCriticalCondition(S, dtSec) {
     const phase = critical ? 'critical' : 'warning';
     const label = id === 'hypox' && rates.hypox === 0 ? '持续病程相关损伤' : cause;
     const message = critical ? `病情危急：${label}，请立即评估与处置` : `病情恶化预警：${label}，请尽快复评`;
-    if (!course) courses[id] = course = { since: S.t, deadline: null, stableSince: null };
-    if (critical) {
-      course.stableSince = null;
-      course.deadline ??= S.t + CRITICAL_RESPONSE_SECONDS;
+    const newCourse = !course;
+    if (newCourse) courses[id] = course = { since: S.t, deadline: null, stableSince: null };
+    const newWindow = critical && course.deadline == null;
+    if (critical) course.stableSince = null;
+    if (newWindow) {
+      course.deadline = S.t + CRITICAL_RESPONSE_SECONDS;
+      course.criticalSince = S.t;
     }
-    if (phase !== course.phase) note(S, `condition-${phase}-${id}`, message, critical ? 'crit' : 'warn');
+    if (phase !== course.phase) note(S, `condition-${phase}-${id}`, message, critical ? 'crit' : 'warn', newCourse || newWindow);
     course.phase = phase;
     const deadline = critical ? course.deadline : null;
     const reason = critical ? TERMINAL_CONDITIONS[id] : label;
@@ -3512,7 +3532,8 @@ function advanceCriticalCondition(S, dtSec) {
       return;
     }
     if (!current || (deadline ?? Infinity) < (current.deadline ?? Infinity)) {
-      current = { id, phase, message, reason, since: course.since, deadline };
+      const phaseSince = critical ? course.criticalSince ?? course.since : course.since;
+      current = { id, phase, message, reason, since: course.since, phaseSince, deadline };
     }
   }
   S.criticalCondition = current;
@@ -3522,6 +3543,8 @@ function applyArrestPhysiology(S) {
   if (S.arrestStartedAt == null) {
     S.arrestStartedAt = S.t;
     S.arrestUnderlyingCause = deathUnderlyingCause(S, 'arrest');
+    S.arrestLowPerfusionSeconds = 0;
+    S.arrestStablePerfusionSeconds = 0;
   }
   S.criticalCondition = null;
   if (S.sv > 0) S.preArrestSv = S.sv;
@@ -3546,6 +3569,8 @@ function restoreSinusRhythm(S, sv) {
     S.roscAt = S.t;
     S.arrestStartedAt = null;
     S.arrestUnderlyingCause = null;
+    S.arrestLowPerfusionSeconds = 0;
+    S.arrestStablePerfusionSeconds = 0;
   }
   if (priorRhythm === 'monomorphic_vt' || (arrest && S.tags.includes('monomorphicVt'))) S.vtTerminatedAt = S.t;
   if (priorRhythm === 'pulseless_vt' && !S.vent) S.rr = 12;
@@ -3610,21 +3635,37 @@ function restoreCardiorespiratory(S, saved) {
     if (roomAirSaturation(S) < 94) S.roomAirStableSince = null;
   }
   if (isArrest(S)) {
-    const priorRosc = saved.roscAt ?? -Infinity;
+    const priorRosc = Number.isFinite(saved.roscAt) && saved.roscAt <= S.t ? saved.roscAt : null;
     const hasArrestTime = Number.isFinite(saved.arrestStartedAt) &&
-        saved.arrestStartedAt >= priorRosc && saved.arrestStartedAt <= S.t;
+        saved.arrestStartedAt >= (priorRosc ?? 0) && saved.arrestStartedAt <= S.t;
     const asystoleStartedAt = saved.asystoleAt;
     const hasAsystoleTime = S.rhythm === 'asystole' && Number.isFinite(asystoleStartedAt) &&
-        asystoleStartedAt >= priorRosc && asystoleStartedAt <= S.t;
+        asystoleStartedAt >= (priorRosc ?? 0) && asystoleStartedAt <= S.t;
     const rhythmStartedAt = hasAsystoleTime ? asystoleStartedAt : S.t;
-    // 旧档的 VF 计时按按压灌注折算，仅作为该次骤停经过时长的下界。
-    const legacyElapsed = Math.max(0, saved._vfMin || 0) * 60;
-    S.arrestStartedAt = hasArrestTime ? saved.arrestStartedAt : Math.max(0, priorRosc, rhythmStartedAt - legacyElapsed);
-    S.arrestUnderlyingCause = saved.arrestUnderlyingCause ?? null;
+    if (hasArrestTime) S.arrestStartedAt = saved.arrestStartedAt;
+    else {
+      const arrestEvent = (saved.events || []).findLast(event =>
+        (event.id === 'vf' || event.id === 'pulseless_vt') && Number.isFinite(event.t) &&
+        event.t >= (priorRosc ?? 0) && event.t <= rhythmStartedAt);
+      const admittedInArrest = priorRosc == null && S.cas?.init?.rhythm && isArrest(S.cas.init);
+      // 旧档的 VF 计时按按压灌注折算，仅作为该次骤停经过时长的下界。
+      const legacyElapsed = Math.max(0, saved._vfMin || 0) * 60;
+      S.arrestStartedAt = arrestEvent?.t ?? (admittedInArrest ? 0 : Math.max(priorRosc ?? 0, rhythmStartedAt - legacyElapsed));
+    }
+    const legacyArrest = !Number.isFinite(saved.arrestLowPerfusionSeconds);
+    S.arrestUnderlyingCause = saved.arrestUnderlyingCause ?? (legacyArrest ? deathUnderlyingCause(S, 'arrest') : null);
     applyArrestPhysiology(S);
+    const supported = !arrestPerfusionInadequate(S);
+    // 旧档没有低灌注计时。仍有充分灌注时，保留支持中断后的抢救机会。
+    const legacyLowPerfusionSeconds = supported ? 0 : S.t - S.arrestStartedAt;
+    S.arrestLowPerfusionSeconds = clamp(legacyArrest ? legacyLowPerfusionSeconds : saved.arrestLowPerfusionSeconds, 0, ARREST_RESPONSE_SECONDS);
+    S.arrestStablePerfusionSeconds = supported && Number.isFinite(saved.arrestStablePerfusionSeconds) ?
+      clamp(saved.arrestStablePerfusionSeconds, 0, ARREST_STABLE_SECONDS) : 0;
   } else {
     S.arrestStartedAt = null;
     S.arrestUnderlyingCause = null;
+    S.arrestLowPerfusionSeconds = 0;
+    S.arrestStablePerfusionSeconds = 0;
     if (oldOxygenModel) updateCirculation(S);
   }
   if (S.tags.includes('ptx') && saved.chestTubePlaced == null &&
@@ -3697,9 +3738,9 @@ function triggerVf(S, message = '室颤！立即除颤') {
   note(S, 'vf', message, 'crit');
 }
 
-function note(S, id, msg, lvl) {
+function note(S, id, msg, lvl, newOccurrence = false) {
   const monitorEvent = id === 'vf' || id === 'asystole' || id === 'rosc' || id === 'pulseless_vt';
-  if (!monitorEvent && S.events.some(e => e.id === id && S.t - e.t < 600)) return;
+  if (!newOccurrence && !monitorEvent && S.events.some(e => e.id === id && S.t - e.t < 600)) return;
   S.events.push({ id, t: S.t, msg, lvl: lvl || 'info' });
   S.log.push([fmt(S.t), msg, lvl === 'crit' || lvl === 'bad' ? 'bad' : 'warn', S.t, null, monitorEvent]);
 }

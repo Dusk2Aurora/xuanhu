@@ -9,6 +9,8 @@ async function main() {
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(() => localStorage.setItem('life.realismRules', JSON.stringify({ insurance: true })));
     await page.goto(gameUrl);
+    await enterWard(page, { admit: true });
+    await page.locator('#btnLobby').click();
     const original = await page.evaluate(() => window.__LIFE_GAME.beds.length);
     await page.locator('[data-explore]').click();
     await page.locator('#admissionIntro').click();

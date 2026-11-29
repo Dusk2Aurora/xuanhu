@@ -3467,9 +3467,13 @@ function showSeverePopup() {
   }
   const el = document.createElement('div');
   el.id = 'severePopup';
-  el.style.cssText = 'position:fixed;inset:0;z-index:300;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.42)';
+  el.style.cssText = 'position:fixed;inset:0;z-index:300;display:flex;align-items:center;justify-content:center;' +
+    'padding:max(12px,var(--safe-t)) max(12px,var(--safe-r)) max(12px,var(--safe-b)) max(12px,var(--safe-l));' +
+    'background:rgba(0,0,0,.42)';
   el.innerHTML =
-    '<div style="width:min(420px,88vw);background:var(--card);color:var(--ink);border-radius:16px;padding:20px 20px 16px;box-shadow:0 20px 60px rgba(0,0,0,.35);border:1px solid rgba(211,58,58,.35)">' +
+    '<div style="width:min(420px,88vw,100%);max-height:100%;overflow:auto;overscroll-behavior:contain;' +
+      'background:var(--card);color:var(--ink);border-radius:16px;padding:20px 20px 16px;' +
+      'box-shadow:0 20px 60px rgba(0,0,0,.35);border:1px solid rgba(211,58,58,.35)">' +
       '<div style="font-size:11px;letter-spacing:2px;color:var(--red);margin-bottom:6px">⚠ 病情加重</div>' +
       '<div style="font-size:18px;font-weight:700;margin-bottom:8px">' + (ed ? '请立即复评' : '已转入重症') + '</div>' +
       '<div style="font-size:13px;line-height:1.7;color:var(--ink-2)">' + (reasons.length ? reasons.join(' · ') : '生命体征恶化') + '</div>' +
@@ -3620,7 +3624,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.58.0';
+const APP_VERSION = '1.58.1';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -4671,6 +4675,11 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.58.1', notes: [
+    '首次打开进入空病区，点击接诊后才会有患者入床。已有病人可从大厅继续照护。',
+    '改善手机和平板的床旁顶栏，避免患者姓名、年龄和体重被病例说明或时间控件挤掉。',
+    '极短横屏下可上下滚动病情加重提醒，读完提示后可点击关闭。',
+  ] },
   { v: '1.58.0', notes: [
     '夜间模式仅切换配色，病程按所选倍速推进。改善给药、会诊和术语表等界面的文字对比度。',
     '手机查看多次检查报告时，采样时间和结果有更多空间，滚动后仍能关闭报告。',
@@ -5008,14 +5017,8 @@ try {
   restoreRealismRules(savedRules ? JSON.parse(savedRules) : { insurance: localStorage.getItem('life.realism') === '1' });
 } catch (e) {}
 applyTheme();
-const _loaded = loadGame();
+loadGame();
 document.addEventListener('click', () => { if (window.SOUND) SOUND.unlock(); }, { once: true });
-if (!_loaded && !saveEpoch) {
-  const spec = window.CASEGEN ? CASEGEN.generate(diffFromLevel()) : 'hyperkalemia';
-  S = prepareCase(ensurePresentation(E.create(spec)));
-  activeIdx = 0;
-  beds = [{ S }];
-}
 if (realismRules.insurance && S && !S.ins) initInsurance();
 bind();
 if (S) drawBody();

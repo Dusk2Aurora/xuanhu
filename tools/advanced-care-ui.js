@@ -12,7 +12,7 @@ async function main() {
       localStorage.setItem('life.realismRules', JSON.stringify({ insurance: true }));
     });
     await page.goto(gameUrl);
-    await enterWard(page);
+    await enterWard(page, { admit: true });
     const sheet = page.locator('#sheet.on');
     const choose = name => sheet.locator('.drow .nm').filter({ hasText: new RegExp('^' + name + '$') }).click();
     const open = async () => { await page.locator('#btnOps').click(); await choose('高级设备与介入'); };

@@ -86,7 +86,6 @@ async function main() {
     await page.locator('#lobby [data-act="diff"]').click();
     await choose('病例难度');
     await rows.getByRole('button', { name: /6 急诊首诊/ }).click();
-    await enterWard(page);
     await checkPresentationWarmup(page);
     await page.evaluate(() => window.__LIFE_GAME.startCase(window.CASEGEN.generate(6, 123), true));
     await page.locator('#admissionIntro').click();

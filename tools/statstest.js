@@ -11,7 +11,7 @@
       {病例名:'上消化道大出血', 结局:'出院', 耗时:25, 费用:1200, 评分:88}
     ]));
   });
-  await p.reload(); await enterWard(p); await p.waitForTimeout(1400);
+  await p.reload(); await enterWard(p, { admit: true }); await p.waitForTimeout(1400);
   await p.click('#btnMenu'); await p.waitForTimeout(300);
   const hasStats = await p.evaluate(()=>[...document.querySelectorAll('.drow')].some(x=>x.textContent.includes('统计')));
   await p.evaluate(()=>{ const r=[...document.querySelectorAll('.drow')].find(x=>x.textContent.includes('统计')); r&&r.click(); });

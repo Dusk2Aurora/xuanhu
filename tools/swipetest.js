@@ -6,7 +6,7 @@
   const errs=[]; p.on('pageerror', e=>errs.push(e.message));
   await p.goto(gameUrl);
   await p.evaluate(()=>{try{localStorage.clear();}catch(e){}});
-  await p.reload(); await enterWard(p); await p.waitForTimeout(1500);
+  await p.reload(); await enterWard(p, { admit: true }); await p.waitForTimeout(1500);
   const before = await p.evaluate(()=>document.querySelector('#opan .title')?.textContent);
   // 在人体图上左滑
   const box = await p.evaluate(()=>{ const el=document.querySelector('.bodywrap')||document.getElementById('anat'); const r=el.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2,w:r.width,h:r.height}; });

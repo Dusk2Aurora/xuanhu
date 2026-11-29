@@ -696,9 +696,10 @@ button.drow:disabled { opacity: .7; cursor: default; }
     padding-bottom: 7px;
   }
   .ward-link { grid-area: ward; justify-self: start; }
-  .patient { grid-area: patient; }
+  .patient { grid-area: patient; display: flex; flex-wrap: wrap; gap: 3px 6px; }
+  .patient-identity { flex: 1 1 9ch; }
   .top .who { font-size: 17px; }
-  .top .meta { font-size: 10.5px; }
+  .top .meta { font-size: 10.5px; white-space: normal; }
   .top .sp { display: none; }
   #clock { grid-area: clock; justify-self: end; }
   #levelPill { grid-area: level; justify-self: start; }
@@ -758,7 +759,8 @@ button.drow:disabled { opacity: .7; cursor: default; }
   #mentorCard { max-height: 65px; }
 }
 
-@media (orientation: landscape) and (min-width: 541px) and (max-width: 700px) {
+@media (orientation: landscape) and (min-width: 541px) and (max-width: 1000px),
+       (orientation: portrait) and (min-width: 761px) and (max-width: 1000px) {
   .top {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto auto auto;

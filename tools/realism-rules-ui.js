@@ -48,7 +48,6 @@ async function assertRules(page, insurance, signedDischarge, noPause = false) {
 }
 
 async function startPatient(page, replace = true, difficulty) {
-  await enterWard(page);
   await page.evaluate(({ replace, difficulty }) => {
     const game = window.__LIFE_GAME;
     game.startCase({

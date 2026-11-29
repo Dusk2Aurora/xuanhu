@@ -14,6 +14,23 @@ async function tapVisibleClose(page, selector) {
 async function main() {
   const browser = await launchBrowser();
   try {
+    const bedside = await browser.newPage({ viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true });
+    await bedside.addInitScript(() => localStorage.setItem('life.realism', '1'));
+    await bedside.goto(gameUrl);
+    await enterWard(bedside, { admit: true });
+    for (const [width, height] of [[320, 568], [701, 360], [740, 360], [768, 1024], [812, 375]]) {
+      await bedside.setViewportSize({ width, height });
+      for (const selector of ['#pname', '#pmeta', '#clock', '#btnAdmission', '#conditionWait', '#budgetChip']) {
+        const visible = await bedside.locator(selector).evaluate(el => {
+          const box = el.getBoundingClientRect();
+          return box.width > 0 && box.left >= 0 && box.right <= document.documentElement.clientWidth + 1
+            && el.scrollWidth <= el.clientWidth + 1;
+        });
+        assert.ok(visible, width + '×' + height + ' ' + selector + ' must fit the bedside header');
+      }
+    }
+    await bedside.close();
+
     for (const width of [320, 345, 360, 390, 412]) {
       const page = await browser.newPage({ viewport: { width, height: 800 }, isMobile: true, hasTouch: true });
       await page.goto(gameUrl);
@@ -25,7 +42,7 @@ async function main() {
       });
       assert.ok(releasesScroll > 0, width + ' px release history scrolls');
       await tapVisibleClose(page, '#sheetClose');
-      await enterWard(page);
+      await enterWard(page, { admit: true });
       await page.evaluate(() => {
         const { S, E } = window.__LIFE_GAME;
         for (let i = 0; i < 50; i++) {

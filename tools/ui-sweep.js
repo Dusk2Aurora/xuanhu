@@ -21,7 +21,7 @@ const { launchBrowser, gameUrl, enterWard } = require('./browser');
 
   await p.goto(gameUrl);
   await p.evaluate(() => { try { localStorage.clear(); } catch (e) {} });
-  await p.reload(); await enterWard(p);
+  await p.reload(); await enterWard(p, { admit: true });
   await p.waitForTimeout(1500);
 
   const visited = [];
@@ -105,7 +105,7 @@ const { launchBrowser, gameUrl, enterWard } = require('./browser');
              tl: (S.tl || []).length, given: (S.given || []).length };
   });
   if (!st) {
-    await p.reload(); await enterWard(p);
+    await p.reload(); await enterWard(p, { admit: true });
     await p.waitForTimeout(1600);
     st = await p.evaluate(() => {
       const G = window.__LIFE_GAME;

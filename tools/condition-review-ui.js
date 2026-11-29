@@ -18,6 +18,7 @@ async function withWard(browser, scenario, { caseId = 'review-test', glucose = 5
       window.advanceSimulation = (milliseconds = 250) => simulationFrame(timestamp += milliseconds);
     });
     await page.goto(gameUrl);
+    await enterWard(page, { admit: true });
     await page.evaluate(({ caseId, glucose }) => {
       const game = window.__LIFE_GAME;
       const patient = (name, glu, id = 'review-test') => game.E.create({
@@ -29,7 +30,6 @@ async function withWard(browser, scenario, { caseId = 'review-test', glucose = 5
       game.beds.push({ S: patient('测试乙', 5.3) });
       window.advanceSimulation(0);
     }, { caseId, glucose });
-    await enterWard(page);
     await scenario(page);
     assert.deepEqual(errors, []);
   } finally {

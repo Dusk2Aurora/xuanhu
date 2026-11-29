@@ -5,7 +5,7 @@
   const errs=[]; p.on('pageerror', e=>errs.push(e.message));
   await p.goto(gameUrl);
   await p.evaluate(()=>{try{localStorage.clear();}catch(e){}});
-  await p.reload(); await enterWard(p); await p.waitForTimeout(1400);
+  await p.reload(); await enterWard(p, { admit: true }); await p.waitForTimeout(1400);
   // 开满 4 张床
   for (let i=0;i<3;i++){
     await p.click('#btnMenu'); await p.waitForTimeout(200);

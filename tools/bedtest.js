@@ -5,7 +5,7 @@
   const errs=[]; p.on('pageerror', e=>errs.push(e.message));
   await p.goto(gameUrl);
   await p.evaluate(()=>{ try{localStorage.clear();}catch(e){} });
-  await p.reload(); await enterWard(p); await p.waitForTimeout(1400);
+  await p.reload(); await enterWard(p, { admit: true }); await p.waitForTimeout(1400);
   const g = () => p.evaluate(()=>{
     const G = window.__LIFE_GAME;
     return { beds: G.beds ? G.beds.length : -1, active: G.S.cas.name, name: G.S.cas.name };

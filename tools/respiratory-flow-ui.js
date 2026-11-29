@@ -14,7 +14,7 @@ async function main() {
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
     await page.goto(gameUrl);
-    await enterWard(page);
+    await enterWard(page, { admit: true });
     await page.locator('#pause').click();
     await page.locator('#opTitle').selectOption('lung');
     const meter = page.locator('#respiratoryFlow');

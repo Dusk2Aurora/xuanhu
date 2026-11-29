@@ -13,7 +13,7 @@ async function main() {
       window.requestAnimationFrame = callback => callback.name === 'loop' ? 0 : raf(callback);
     });
     await page.goto(gameUrl);
-    await enterWard(page);
+    await enterWard(page, { admit: true });
     await page.evaluate(() => {
       const game = window.__LIFE_GAME;
       game.startCase({ ...game.S.cas, prehospitalAccess: { type: 'cvc', side: 'right' } }, true);

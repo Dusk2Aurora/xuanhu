@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { launchBrowser, gameUrl, enterWard } = require('./browser');
+const { launchBrowser, gameUrl } = require('./browser');
 
 async function main() {
   const browser = await launchBrowser();
@@ -12,7 +12,6 @@ async function main() {
       window.requestAnimationFrame = fn => fn.name === 'loop' ? 0 : raf(fn);
     });
     await page.goto(gameUrl);
-    await enterWard(page);
     const start = async id => page.evaluate(id => {
       window.__LIFE_GAME.startCase(window.CASEGEN.generate(2, 10, [id]), true);
       const E = window.LIFE;

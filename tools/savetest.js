@@ -5,7 +5,7 @@
   const errs=[]; p.on('pageerror', e=>errs.push(e.message));
   await p.goto(gameUrl);
   await p.evaluate(()=>{ try{localStorage.clear();}catch(e){} });
-  await p.reload(); await enterWard(p); await p.waitForTimeout(1400);
+  await p.reload(); await enterWard(p, { admit: true }); await p.waitForTimeout(1400);
   // 开第二张床
   await p.click('#btnMenu'); await p.waitForTimeout(250);
   await p.evaluate(()=>{ const r=[...document.querySelectorAll('.drow')].find(x=>x.textContent.includes('病房床位')); r&&r.click(); });

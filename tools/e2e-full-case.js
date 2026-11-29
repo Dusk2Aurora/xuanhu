@@ -9,6 +9,34 @@ async function main() {
     const errors = [];
     page.on('pageerror', error => { errors.push(error.message); console.error(error.message); });
     await page.goto(gameUrl);
+    const lobby = page.locator('#lobby');
+    const beds = lobby.locator('[data-bed]');
+    assert.equal(await lobby.isVisible(), true);
+    assert.equal(await beds.count(), 0);
+    assert.match(await lobby.locator('[data-new]').innerText(), /0 \/ 4 张床在用/);
+    assert.deepEqual(await page.evaluate(() => {
+      const game = window.__LIFE_GAME;
+      return [game.beds.length, game.S, localStorage.getItem('life.save')];
+    }), [0, null, null]);
+    await lobby.locator('[data-act="tutorial"]').click();
+    assert.match(await page.locator('#sheet.on #sheetTitle').textContent(), /教程/);
+    await page.locator('#sheetClose').click();
+    assert.equal(await beds.count(), 0);
+    await page.reload();
+    assert.equal(await beds.count(), 0);
+    await enterWard(page, { admit: true });
+    const patientId = () => page.evaluate(() => window.__LIFE_GAME.S?._wardRecordId);
+    const admittedId = await patientId();
+    assert.ok(admittedId);
+    await page.evaluate(() => {
+      const save = JSON.parse(localStorage.getItem('life.save'));
+      delete save.wardRevision;
+      delete save.resetEpoch;
+      localStorage.setItem('life.save', JSON.stringify(save));
+    });
+    await page.reload();
+    assert.equal(await beds.count(), 1);
+    assert.equal(await patientId(), admittedId);
     await enterWard(page);
     await page.locator('#btnMenu').click();
     const rows = page.locator('#sheetList .drow');

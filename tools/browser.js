@@ -20,12 +20,19 @@ async function launchBrowser() {
   return chromium.launch();
 }
 
-async function enterWard(page) {
+async function enterWard(page, { admit = false } = {}) {
   const lobby = page.locator('#lobby');
   if (!await lobby.isVisible()) return;
   const current = lobby.locator('[data-bed][aria-current="true"]');
   const bed = await current.count() ? current : lobby.locator('[data-bed]').first();
-  await bed.click();
+  if (admit && !await bed.count()) {
+    await lobby.locator('[data-new]').click();
+    const intro = page.locator('#admissionIntro');
+    await intro.click();
+    await intro.waitFor({ state: 'detached' });
+  } else {
+    await bed.click();
+  }
 }
 
 module.exports = { gameUrl, launchBrowser, enterWard };

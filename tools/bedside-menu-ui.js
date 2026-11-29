@@ -50,7 +50,6 @@ async function main() {
     };
 
     await page.goto(gameUrl);
-    await enterWard(page);
     // This seed has a hidden QT trait and no acute coronary occlusion.
     const [source, topic, lung, testGroup, glucose, procedure] = await page.evaluate(() => {
       const game = window.__LIFE_GAME;

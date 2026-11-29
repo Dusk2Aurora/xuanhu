@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { launchBrowser, gameUrl, enterWard } = require('./browser');
+const { launchBrowser, gameUrl } = require('./browser');
 
 async function main() {
   const browser = await launchBrowser();
@@ -17,7 +17,6 @@ async function main() {
       };
     });
     await page.goto(gameUrl);
-    await enterWard(page);
 
     const orders = await page.evaluate(() => window.SUBSTANCES.ALL.flatMap(item =>
       (item.routes || []).flatMap((route, routeIndex, routes) => {

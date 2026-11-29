@@ -434,14 +434,13 @@ function renderStates() {
   const s = E.snapshot(S);
   const ed = isEDIntake(S);
   const out = [];
-  if (s.rhythm !== 'sinus' || LIFE_ECG.hasVentricularEctopy(S)) {
-    out.push(ed ? LIFE_ECG.monitorRhythmLabel(S) : LIFE_ECG.rhythmLabel(S));
-  }
-  const bedsideSigns = E.bedsideMentalSigns(S).map(sign => ({
-    ...sign, label: !ed && (sign.name === '意识障碍' || sign.name === '意识减退')
-      ? `${sign.name}（GCS ${s.gcs}）` : sign.name,
-  }));
-  out.push(...bedsideSigns.map(sign => sign.label));
+  if (s.rhythm !== 'sinus') out.push(ed ? LIFE_ECG.monitorRhythmLabel(S) : LIFE_ECG.rhythmLabel(S));
+  const gcsSource = ed ? edReading(S, E.knownResults(S), 'gcs') : null;
+  const gcs = ed ? gcsSource?.value : s.gcs;
+  const severity = consciousnessStatus(gcs);
+  const source = gcsSource ? (gcsSource.reportId ? '上次查体 ' : '首测 ') : '';
+  const consciousness = severity ? `${severity === 'crit' ? '意识障碍' : '意识减退'}（${source}GCS ${gcs}）` : '';
+  if (consciousness) out.push(consciousness);
   if (!ed) {
     if (s.k > 5.5) out.push('高血钾');
     if (s.k < 3.5) out.push('低血钾');
@@ -458,6 +457,8 @@ function renderStates() {
   if (s.spo2 != null && s.spo2 < 92) out.push('低氧血症');
   if (s.sys < 90) out.push('低血压');
   if (ed) {
+    const convulsions = E.convulsionSigns(S);
+    if (convulsions) out.push(convulsions);
     if (S.bleedingSites?.trauma > 0) out.push('可见活动性外出血');
   } else {
     const tempLabel = temperatureLabel(S.temp);
@@ -496,7 +497,7 @@ function renderStates() {
   if (env.cooling) out.push('物理降温中');
   if (env.warming) out.push('被动保暖中');
   if (!out.length && !bedEmergencyMessage(S)) out.push(ed ? '床旁监护中' : '生命体征平稳');
-  const states = $('#states'), labels = JSON.stringify([out, bedsideSigns]);
+  const states = $('#states'), labels = out.join('|');
   if (states.dataset.labels === labels) return;
   states.dataset.labels = labels;
   states.innerHTML = out.map((t, i) =>
@@ -504,13 +505,14 @@ function renderStates() {
   /* 点状态标签 → 术语卡 */
   document.querySelectorAll('#states .spill').forEach(el => {
     el.style.cursor = 'pointer';
-    const sign = bedsideSigns.find(item => item.label === el.dataset.state);
-    if (sign) el.title = sign.finding;
     el.addEventListener('click', () => {
       const name = el.dataset.state;
-      const card = window.GLOSSARY && window.GLOSSARY.renderCard(sign?.name ?? name);
-      if (sign) openDetail(name, '床旁观察', [['当前所见', sign.finding], ...(card?.kv.slice(1) ?? [])], '');
-      else if (card) openDetail(card.title, card.sub, card.kv, '');
+      if (name === consciousness) {
+        $('#vitals [data-v="gcs"]').click();
+        return;
+      }
+      const card = window.GLOSSARY && window.GLOSSARY.renderCard(name);
+      if (card) openDetail(card.title, card.sub, card.kv, '');
       else if (window.GLOSSARY) openGlossary(name);
       else toast(name);
     });
@@ -2593,9 +2595,9 @@ function openReports() {
   const monitor = !isEDIntake(S) && isSevere(S) ? E.snapshot(S) : null;
   if (monitor) rows.push(...monitorReportRows(monitor));
   if (!rows.length) rows.push(['暂无报告', '在「检查」查体或开单，结果回报后可在这里复阅。']);
-  const potassiumWarning = !isEDIntake(S) && (monitor?.k > 6.5 || E.knownResults(S).k?.value > 6.5);
+  const potassium = E.knownResults(S).k?.value;
   openDetail('报告', S.patient.name + ' · ' + reports.length + ' 份已记录', rows,
-    potassiumWarning ? '最近的血钾读数达到游戏危急值。' : '');
+    monitor?.k > 6.5 || potassium > 6.5 ? '最近的血钾读数达到游戏危急值。' : '');
   $('#detail').dataset.view = 'reports';
 }
 
@@ -2644,41 +2646,18 @@ function monitorReportRows(monitor) {
 }
 
 /* ---------------- 时钟 / 主循环 ---------------- */
-// 首诊床位只显示监护可见的异常或下一项床旁复评，保留未检查病因。
-function emergencyReassessment(patient, id) {
-  const vitals = E.snapshot(patient);
-  switch (id) {
-    case 'shock':
-    case 'dysoxia':
-      if (vitals.sys < 90) return '低血压 · 收缩压 ' + vitals.sys + ' mmHg';
-      return '复查末梢灌注与血压';
-    case 'hypox':
-      if (vitals.spo2 == null) return '脉氧无信号 · 核实呼吸与循环';
-      if (vitals.spo2 < 92) return '低氧 · SpO₂ ' + vitals.spo2 + '%';
-      return '复查氧合与呼吸';
-    case 'icp': return '复查意识、瞳孔与自主呼吸';
-    case 'liver': return '复查凝血与肝功能';
-    case 'acid':
-    case 'hypercapnia': return '复查呼吸与血气';
-    case 'hyperthermia': return '复测体温 · 评估降温效果';
-    case 'hypogly': return '复测床旁血糖';
-    case 'hyperosmol': return '复查意识、血糖与电解质';
-    default: return '复测生命体征';
-  }
-}
-
 function bedEmergencyLabel(patient) {
   if (!patient?.running) return '';
   if (E.isArrest(patient)) {
     if (patient.rhythm === 'vf') return '室颤';
     if (patient.rhythm === 'asystole') return '心静止';
-    if (patient.rhythm === 'pea') return '有组织电活动 · 查中央脉搏';
+    if (patient.rhythm === 'pea') return '有组织心律伴循环恶化';
     return '室速伴循环恶化';
   }
   const condition = patient.criticalCondition;
   if (!condition) return '';
   if (!isEDIntake(patient) && condition.reason) return condition.reason.split('（')[0];
-  return (condition.phase === 'critical' ? '危急 · ' : '') + emergencyReassessment(patient, condition.id);
+  return condition.phase === 'critical' ? '病情危急' : '病情恶化';
 }
 
 function bedEmergencyMessage(patient) {
@@ -2686,13 +2665,15 @@ function bedEmergencyMessage(patient) {
   if (E.isArrest(patient)) {
     if (patient.rhythm === 'vf') return '室颤！立即除颤';
     if (patient.rhythm === 'asystole') return '心静止，请立即复苏';
-    if (patient.rhythm === 'pea') return '有组织心电活动，患者无反应，请立即检查中央脉搏';
+    if (patient.rhythm === 'pea') return '有组织心电活动伴循环恶化，请立即检查中央脉搏';
     return '室速伴循环恶化，请在「检查 → 床旁查体」立即检查中央脉搏';
   }
   const condition = patient.criticalCondition;
   if (!condition) return '';
   if (!isEDIntake(patient)) return condition.message;
-  return (condition.phase === 'critical' ? '危急，立即床旁评估：' : '请尽快床旁评估：') + emergencyReassessment(patient, condition.id);
+  return condition.phase === 'critical'
+    ? '病情危急，请立即床旁评估与处置'
+    : '病情持续恶化，请尽快床旁复评';
 }
 
 function collectEmergencyAlerts() {
@@ -2870,7 +2851,7 @@ function pumpSound(ts, warnings, rPeak, inLobby) {
   for (const [i, bed] of beds.entries()) {
     const patient = bed.S;
     const bedIndex = beds.length > 1 ? i : undefined;
-    if (patient.rhythm === 'vf' || patient.rhythm === 'pulseless_vt' || patient.rhythm === 'pea') {
+    if (patient.rhythm === 'vf' || patient.rhythm === 'pulseless_vt') {
       if (ts >= (bed.nextVfAlarmAt ?? 0)) {
         SOUND.alarm(patient, bedIndex);
         bed.nextVfAlarmAt = ts + 1500;
@@ -3032,14 +3013,13 @@ function edAttentionReason(st) {
 
 function edReviewReadings(patient) {
   const { hr, rr, sys, spo2, rhythm } = E.snapshot(patient);
-  return { hr, rr, sys, spo2, rhythm, ectopy: LIFE_ECG.hasVentricularEctopy(patient), convulsions: E.convulsionSigns(patient),
+  return { hr, rr, sys, spo2, rhythm, convulsions: E.convulsionSigns(patient),
     externalBleeding: patient.bleedingSites?.trauma > 0 };
 }
 
 function edReviewChange(patient, start) {
   const current = edReviewReadings(patient);
   if (current.rhythm !== start.rhythm) return '监护心律变化，请复评';
-  if (current.ectopy !== !!start.ectopy) return current.ectopy ? '监护出现室性早搏' : '监护未再见室性早搏';
   if (current.convulsions !== start.convulsions) return current.convulsions ?? '未再见抽搐';
   if (current.externalBleeding !== start.externalBleeding) return current.externalBleeding ? '可见活动性外出血' : '未再见活动性外出血';
   for (const [field, label, unit, delta] of [
@@ -3356,7 +3336,6 @@ function settleBeds() {
         const st = review.st;
         openDetail('本床探索结束', st.patient.name,
           [['模拟时间', caseTime(st.t)], ['结束情况', escapeHtml(st.death?.reason || '主动结束')],
-           ...(st.death?.mechanism ? [['骤停前机制', escapeHtml(st.death.mechanism)]] : []),
            ...(st.death?.underlyingCause ? [['基础病因', escapeHtml(st.death.underlyingCause)]] : []),
            ['处置参考费用', money(costSummary(st).total)],
            ['操作记录', buildTimeline(st).map(([time, message]) => escapeHtml(time + ' · ' + message)).join('<br>') || '无操作记录']], '');
@@ -3672,7 +3651,6 @@ function archiveCase(st, wardCount) {
   if (st.death) {
     const s = E.snapshot(st);
     record.死因 = st.death.reason;
-    if (st.death.mechanism) record.骤停前机制 = st.death.mechanism;
     if (st.death.underlyingCause) record.基础病因 = st.death.underlyingCause;
     record.终末血钾 = s.k;
     record.终末pH = s.ph;
@@ -3749,12 +3727,8 @@ function openCaseRecord(r, retryCase = archivedCaseRetry(r)) {
     summary.push(['医保支付', money(ins.支付)], ['家庭自付', money(ins.自付)]);
     if (ins.家庭承受力 != null) summary.push(['家庭承受力', money(ins.家庭承受力)]);
   }
-  if (r.死因) {
-    const { mechanism, underlyingCause } = E.deathAttribution(r.骤停前机制, r.基础病因);
-    summary.push([underlyingCause || mechanism ? '直接死因' : '死因', r.死因]);
-    if (mechanism) summary.push(['骤停前机制', mechanism]);
-    if (underlyingCause) summary.push(['基础病因', underlyingCause]);
-  }
+  if (r.死因) summary.push([r.基础病因 ? '直接死因' : '死因', r.死因]);
+  if (r.基础病因) summary.push(['基础病因', r.基础病因]);
   if (r.终末血钾 != null) summary.push(['终末血钾', r.终末血钾 + ' mmol/L'], ['终末 pH', r.终末pH]);
   summary.push(...caseSettingsRows(r.设置));
   for (const note of r.病史复盘 || []) summary.push(['病史复盘', note]);
@@ -4103,7 +4077,13 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.61.0';
+const APP_VERSION = '1.60.9';
+/* 官方入口：GitHub Pages 放网页版（每次 push 自动部署），
+   Releases 放安装包（CI 构建，固定地址永远最新）。 */
+const OFFICIAL_SITE = 'https://shuangyewu-9264.github.io/xuanhu';
+const RELEASE_PAGE = 'https://github.com/shuangyewu-9264/xuanhu/releases/latest';
+const RELEASE_APK = RELEASE_PAGE + '/download/xuanhu.apk';
+
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -4131,7 +4111,7 @@ function updateBaseCandidates() {
   if (/^https?:/.test(location.protocol) && !/^https?:\/\/(localhost|127\.0\.0\.1)/.test(location.origin)) {
     list.push(location.origin);
   }
-  list.push('https://xuanhu.netlify.app');
+  list.push(OFFICIAL_SITE);
   return Array.from(new Set(list.filter(Boolean)));
 }
 
@@ -4140,7 +4120,7 @@ function downloadPageUrl(base) {
     const saved = localStorage.getItem('life.downloadPage');
     if (saved) return saved;
   } catch (e) {}
-  return (base || releaseBase || 'https://xuanhu.netlify.app') + '/download.html';
+  return (base || releaseBase || OFFICIAL_SITE) + '/download.html';
 }
 
 function openGetLatest() {
@@ -4160,6 +4140,12 @@ function openGetLatest() {
       '</div>' +
       '<div style="padding:0 14px 12px">' +
       '<a id="glOpen" target="_blank" class="pill" style="display:block;padding:12px;text-align:center;text-decoration:none;background:var(--accent-soft);color:var(--accent);font-weight:700;border-radius:12px">打开下载页</a>' +
+    '</div>' +
+    '<div class="sec">官方入口</div>' +
+    '<div style="padding:0 14px 12px;display:flex;flex-direction:column;gap:8px">' +
+      '<a href="' + RELEASE_APK + '" target="_blank" class="pill" style="display:block;padding:12px;text-align:center;text-decoration:none">下载最新安装包（GitHub）</a>' +
+      '<a href="' + RELEASE_PAGE + '" target="_blank" class="pill" style="display:block;padding:12px;text-align:center;text-decoration:none">查看全部版本</a>' +
+      '<a href="' + OFFICIAL_SITE + '/" target="_blank" class="pill" style="display:block;padding:12px;text-align:center;text-decoration:none">打开网页版（最新）</a>' +
     '</div>' +
     '<div class="sec">联系方式</div>' +
     '<div style="padding:0 14px 10px">' +
@@ -4183,6 +4169,27 @@ function openGetLatest() {
     try { await navigator.clipboard.writeText('悬壶 v' + APP_VERSION); toast('已复制版本号'); }
     catch (e) { toast('复制失败', true); }
   });
+}
+
+/* 启动时静默查一次：有新版本就提示，6 小时内不重复查 */
+let pendingUpdate = '';
+const UPDATE_CHECK_KEY = 'life.updateCheckAt';
+async function silentUpdateCheck() {
+  try {
+    const last = Number(localStorage.getItem(UPDATE_CHECK_KEY)) || 0;
+    if (Date.now() - last < 6 * 3600 * 1000) return;
+  } catch (e) {}
+  try {
+    const r = await fetch(OFFICIAL_SITE + '/version.json?t=' + Date.now(),
+      { cache: 'no-store', signal: AbortSignal.timeout(6000) });
+    if (!r.ok) return;
+    const j = await r.json();
+    try { localStorage.setItem(UPDATE_CHECK_KEY, String(Date.now())); } catch (e) {}
+    if (j && j.version && cmpVer(j.version, APP_VERSION) > 0) {
+      pendingUpdate = j.version;
+      toast('发现新版本 v' + j.version + '，点「检查更新」可下载');
+    }
+  } catch (e) {}
 }
 
 async function checkUpdate() {
@@ -4244,7 +4251,7 @@ async function checkUpdate() {
   const newer = cmpVer(info.version, APP_VERSION) > 0;
   const size = info.apkSize ? (info.apkSize / 1048576).toFixed(2) + ' MB' : '';
   const dl = downloadPageUrl(usedBase);
-  let apkUrl = '';
+  let apkUrl = '';   // 安装包固定走 Release，站点部署在哪都一样
   if (typeof info.apk === 'string' && info.apk) {
     try {
       const path = info.apk === '/xuanhu.apk' ? './xuanhu.apk' : info.apk;
@@ -4252,6 +4259,9 @@ async function checkUpdate() {
       if (url.protocol === 'https:' || url.protocol === 'http:') apkUrl = url.href;
     } catch {}
   }
+  if (!apkUrl) apkUrl = RELEASE_APK;
+  /* APK 内更新：下载走系统浏览器，装完覆盖即可（同一签名，无需卸载） */
+  const native = !IS_WEB;
   list.innerHTML =
     '<div style="padding:14px;font-size:13px;line-height:1.8">' +
       '<div>当前版本：<b>' + APP_VERSION + '</b></div>' +
@@ -4260,7 +4270,14 @@ async function checkUpdate() {
       (size ? '<div style="color:var(--ink-3)">安装包：' + size + '</div>' : '') +
       '<div style="color:var(--ink-3);font-size:11.5px;margin-top:4px">来源：' + usedBase + '</div>' +
     '</div>' +
-    '<div class="sec">获取新版本</div>' +
+    (newer ? ('<div class="sec">' + (native ? '安装新版本' : '获取新版本') + '</div>') : '<div class="sec">获取新版本</div>') +
+    (newer && native ?
+      '<div style="padding:0 14px 10px"><a id="upInstall" href="' + escapeHtml(apkUrl) + '" target="_blank" ' +
+        'class="pill" style="display:block;padding:14px;text-align:center;text-decoration:none;font-weight:700">下载并安装 v' + escapeHtml(info.version) + '</a></div>' +
+      '<div style="padding:0 14px 10px;font-size:12px;line-height:1.8;color:var(--ink-3)">' +
+        '点开会用浏览器下载安装包，下载完成后点它安装即可覆盖旧版（存档保留）。' +
+        '如果系统提示"禁止安装未知应用"，在浏览器或文件管理器的权限里允许一次。' +
+      '</div>' : '') +
     '<div style="padding:0 14px 10px;display:flex;gap:8px">' +
       '<a href="' + dl + '" target="_blank" class="pill" style="flex:1;padding:11px;text-align:center;text-decoration:none;background:rgba(211,58,58,.10);color:var(--accent);font-weight:700;border-radius:12px">下载页</a>' +
       (apkUrl ? '<a href="' + escapeHtml(apkUrl) + '" target="_blank" class="pill" style="flex:1;padding:11px;text-align:center;text-decoration:none;border-radius:12px">下载 APK</a>' : '') +
@@ -5187,9 +5204,6 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
-  { v: '1.61.0', notes: ['持续重度酸中毒、低血糖与高热会累积器官损伤，纠正病因后可逐步恢复。', '室颤期间心肌损伤取决于实际灌注及持续时间。短时转复后需继续维持有效循环。', '死亡复盘分别记录骤停前机制和基础病因，活动性肺栓塞可追溯。'] },
-  { v: '1.60.11', notes: ['各模式床旁指征直接显示可观察的意识和行为变化。低灌注叠加急性心肌缺血时可出现室性早搏、室颤与复律后再发，及时纠因和维持灌注可使心律稳定。'] },
-  { v: '1.60.10', notes: ['新增泮托拉唑静滴与口服，抑酸治疗可辅助控制上消化道失血。修正药物联用与过量引发的抽搐。', '首诊床位预警显示可见异常或具体复评项目，N6 及以上报告页取消额外的血钾危急值提示。持续严重低灌注、低氧或氧输送不足可进展为无脉电活动，保留复苏窗口。'] },
   { v: '1.60.9', notes: ['N7 专科与罕见病例可合并一至两种伴病。部分高危表现限制伴病数量，无脉室速保留单病抢救。既有床位与会诊码按原版本重建。'] },
   { v: '1.60.8', notes: ['进行中的普通血液透析可在操作菜单提前终止。确认后按实际停机时间结束净化与超滤，本次开机费保留。'] },
   { v: '1.60.7', notes: ['菜单新增分项「出院规范」。停透后区分首个观察窗内的小幅肌酐回升与后续恶化。', '胰岛素储备不足时，感染与低灌注可驱动继发产酮。床旁血酮复查、酸碱变化和结算诊断使用相应的血酮负荷。'] },
@@ -5432,11 +5446,13 @@ function openReleases() {
 
 /* ---------------- 大厅（过渡页） ---------------- */
 function bindLobby() {
+  setTimeout(() => { silentUpdateCheck(); }, 3000);
   const lobby = $('#lobby');
   const release = RELEASES[0];
   lobby.querySelector('.lobby-release summary').textContent = '更新记录 · v' + release.v;
   lobby.querySelector('.lobby-release ul').innerHTML = release.notes.map(n => `<li>${escapeHtml(n)}</li>`).join('');
-  lobby.querySelector('[data-act="download"]').hidden = !IS_WEB && !releaseBase;
+  /* 网页版和 APK 都显示：APK 也能联网查更新、下载新包 */
+  lobby.querySelector('[data-act="download"]').hidden = false;
     const actions = {
     handbook: openHandbook, records: openRecords, stats: openStats, chart: openChart, consult: openConsult,
     ach: openAchievements, about: openAbout, download: openGetLatest, sound: openSoundSettings,
@@ -5593,7 +5609,7 @@ try {
 } catch (e) {}
 requestAnimationFrame(loop);
 window.__showLobby = showLobby; window.__hideLobby = hideLobby; window.__checkBudget = checkBudget; window.openChart = openChart; window.openStats = openStats;
-window.__LIFE_GAME = { get S() { return S; }, get beds() { return beds; }, get activeIdx() { return activeIdx; }, E, openGlossary, openHandbook, startCase, openAdmission, openBeds, switchBed, showAdmissionIntro };
+window.__LIFE_GAME = { get S() { return S; }, get beds() { return beds; }, get activeIdx() { return activeIdx; }, E, checkUpdate, silentUpdateCheck, openGlossary, openHandbook, startCase, openAdmission, openBeds, switchBed, showAdmissionIntro };
 })();
 
 

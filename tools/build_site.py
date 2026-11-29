@@ -51,12 +51,14 @@ def build(github_pages=False):
         shutil.copyfile(apk, apk_target)
     elif apk_target.is_file():
         apk_target.unlink()
-    # Older installed clients concatenate the root site's base URL and apk field.
-    apk_path = "./xuanhu.apk" if github_pages else "/xuanhu.apk"
+    # 安装包统一由 GitHub Releases 提供：固定地址，永远指向最新版，
+    # 与站点部署在哪无关（Pages / 本地构建都一样）。
+    from site_assets import RELEASE_APK, RELEASE_PAGE
     manifest = {
         "version": release, "web": "./", "single": "./" + SINGLE,
-        "download": "./download.html", "apk": apk_path if apk else None,
-        "apkName": apk.name if apk else "", "apkSize": apk.stat().st_size if apk else 0,
+        "download": "./download.html",
+        "apk": RELEASE_APK, "apkPage": RELEASE_PAGE,
+        "apkName": "悬壶-最新.apk", "apkSize": apk.stat().st_size if apk else 0,
         "at": "build",
     }
     (DEPLOY / "version.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

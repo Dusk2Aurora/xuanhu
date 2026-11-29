@@ -4462,7 +4462,7 @@ let glossaryCat = '全部';
 function openGlossary(q, cat) {
   if (!window.GLOSSARY) { openDetail('术语表', '', [['状态', '术语模块未加载']], ''); return; }
   const G = window.GLOSSARY;
-  const active = cat || glossaryCat || '全部';
+  let active = cat || glossaryCat || '全部';
   glossaryCat = active;
   const cats = ['全部'].concat(Object.values(G.CATEGORIES || {}));
   const counts = {};
@@ -4531,7 +4531,8 @@ function openGlossary(q, cat) {
   inp.addEventListener('input', paint);
   host.querySelectorAll('[data-cat]').forEach(el => {
     el.addEventListener('click', () => {
-      glossaryCat = el.dataset.cat;
+      active = el.dataset.cat;
+      glossaryCat = active;
       host.querySelectorAll('[data-cat]').forEach(b => b.classList.toggle('on', b === el));
       paint();
       if (inp.value) {

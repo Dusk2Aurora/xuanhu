@@ -1,24 +1,16 @@
 # -*- coding: utf-8 -*-
 """Generate download links for the artifacts included in the release."""
-from site_assets import DIST, latest_apk, version
+from site_assets import DIST, RELEASE_APK, RELEASE_PAGE, latest_apk, version
 
 
 def build_download_page(ver, apk, github_pages=False):
-    if apk:
-        android = f"""<div class="card">
+    # 安装包统一走 GitHub Releases：固定地址、由 Actions 自动构建上传
+    size_note = f"（{apk.stat().st_size / 1048576:.2f} MB）" if apk else ""
+    android = f"""<div class="card">
     <h2>安卓安装包</h2>
-    <a class="btn primary" href="./xuanhu.apk" download>下载 APK（{apk.stat().st_size / 1048576:.2f} MB）</a>
-  </div>"""
-    elif github_pages:
-        android = """<div class="card">
-    <h2>安卓安装包</h2>
-    <p>本站的本次构建未附 APK。Netlify 单独发布安卓版本，请以其下载页标注的版本号为准。</p>
-    <a class="btn ghost" href="https://xuanhu.netlify.app/download.html">查看 Netlify 安卓下载</a>
-  </div>"""
-    else:
-        android = """<div class="card">
-    <h2>安卓安装包</h2>
-    <p>本次构建未附 APK，可使用上方网页版或离线 HTML。</p>
+    <p>由 GitHub Actions 从 main 自动构建并签名，每次发版自动更新。</p>
+    <a class="btn primary" href="{RELEASE_APK}">下载 APK{size_note}</a>
+    <a class="btn ghost" href="{RELEASE_PAGE}" target="_blank">查看全部版本</a>
   </div>"""
     html = f"""<!DOCTYPE html>
 <html lang="zh-CN">

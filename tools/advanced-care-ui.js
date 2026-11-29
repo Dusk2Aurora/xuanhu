@@ -196,6 +196,17 @@ async function main() {
     assert.match(await sheet.locator('#tpeBedside').innerText(), /结束时.*GCS.*MAP/);
     await choose('确认启动新疗程');
     assert.equal((await tpeState()).cost, 24000);
+    await page.locator('#sheetClose').click();
+    await page.locator('#btnOps').click();
+    const dialysis = sheet.getByRole('button', { name: /^血液透析/ });
+    assert.ok(await dialysis.isDisabled());
+    await page.evaluate(() => {
+      const { S, E } = window.__LIFE_GAME;
+      S.advancedCare.tpe.seconds = E.ADVANCED_DEVICES.tpe.durationSeconds - 1;
+      E.tick(S, 1);
+    });
+    await page.waitForFunction(() => document.querySelector('#sheetTitle').dataset.tpeActive === 'false');
+    assert.ok(await dialysis.isEnabled());
 
     assert.deepEqual(errors, []);
     console.log('高级设备试撤、暂停、恢复与停机，以及 ECMO 和血浆置换报价、跨床读档通过');

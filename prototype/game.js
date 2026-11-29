@@ -1775,6 +1775,7 @@ function openThrombectomy(patient) {
 function openActionSheet(patient) {
   if (!isCurrentPatient(patient)) return;
   openSheet('操作', patient.patient.name + ' · 急救与介入', actionRows(patient), patient);
+  Object.assign($('#sheetTitle').dataset, { view: 'operations', tpeActive: String(!!patient.advancedCare?.tpe?.active) });
 }
 
 function cardiacDestination(patient) {
@@ -2742,6 +2743,7 @@ function renderHUD() {
     }
     if (panel.view === 'device') refreshDeviceOrder(S);
     if (panel.view === 'tpe') refreshTpeOrder(S);
+    if (panel.view === 'operations' && panel.tpeActive !== String(!!S.advancedCare?.tpe?.active)) openActionSheet(S);
     if (panel.view === 'aortic-order') refreshAorticOrder(S);
     const tpeStatus = $('#sheetList [data-tpe-status]');
     if (tpeStatus) {

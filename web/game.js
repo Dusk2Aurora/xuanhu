@@ -2049,11 +2049,7 @@ function dischargeMenuRows(patient, assessment) {
         return;
       }
       if (isEDIntake(patient)) {
-        openDetail(assessLabel, patient.patient.name, [['评估结果', '<span id="edDischargeStatus"></span>' +
-          '<div id="edToneReview" hidden><span></span> <button type="button" class="pill">查看循环查体记录</button></div>']], '');
-        $('#edToneReview button').onclick = () => {
-          if (isCurrentPatient(patient)) openReportType(patient, 'circulation');
-        };
+        openDetail(assessLabel, patient.patient.name, [['评估结果', '<span id="edDischargeStatus"></span>']], '');
         $('#detail').dataset.view = 'discharge';
         refreshDischargeAssessment(patient, current);
         return;
@@ -2065,12 +2061,16 @@ function dischargeMenuRows(patient, assessment) {
         ['当前血压', '<span id="dischargeBp"></span>'],
       ];
       if (patient.tags.includes('htn')) {
-        rows.push(['循环指标', '<span id="assessmentTone"></span> <button type="button" class="pill" id="inspectTone">查看心脏面板</button>']);
+        rows.push(['循环指标', '<span id="assessmentTone"></span> <button type="button" class="pill" id="inspectTone">查看心脏面板</button>' +
+          '<div id="assessmentToneReview" hidden><span></span> <button type="button" class="pill">查看循环查体记录</button></div>']);
       }
       if (patient.tags.includes('preeclampsia')) rows.push(['产科进程', deliveryStatus(patient)]);
       openDetail(assessLabel, patient.patient.name, rows, current.reasons.join('\n'));
       $('#detail').dataset.view = 'discharge';
       refreshDischargeAssessment(patient, current);
+      $('#assessmentToneReview button')?.addEventListener('click', () => {
+        if (isCurrentPatient(patient)) openReportType(patient, 'circulation');
+      });
       $('#inspectTone')?.addEventListener('click', () => {
         if (!isCurrentPatient(patient)) return;
         closeSheet();
@@ -2105,17 +2105,6 @@ function refreshDischargeAssessment(patient, assessment) {
     const message = assessment.ok ? eligible :
       '暂未达到出院标准，请结合床旁查体和已回报的检查复评。';
     if (message !== emergencyStatus.textContent) emergencyStatus.textContent = message;
-    const review = $('#edToneReview');
-    const report = !assessment.ok && patient.tags.includes('htn') && assessment.reasons.includes(CASEGEN.vascularTone(patient).text)
-      ? E.reports(patient, 'circulation').at(-1) : null;
-    const value = report?.values?.svrDrive;
-    const measured = Number.isFinite(value) ? CASEGEN.vascularTone({ svrDrive: value }) : null;
-    review.hidden = !measured || measured.controlled;
-    if (!review.hidden) {
-      const summary = `上次循环查体（${edSampleText(report)}）：${measured.text}。可复查循环与末梢灌注。`;
-      const label = review.querySelector('span');
-      if (label.textContent !== summary) label.textContent = summary;
-    }
     return;
   }
   const pressure = E.bp(patient);
@@ -2125,6 +2114,16 @@ function refreshDischargeAssessment(patient, assessment) {
   if (tone) {
     const reading = CASEGEN.vascularTone(patient);
     tone.textContent = reading.controlled ? reading.text : '';
+    const review = $('#assessmentToneReview');
+    const report = !reading.controlled && assessment.reasons.includes(reading.text) ? E.reports(patient, 'circulation').at(-1) : null;
+    const value = report?.values?.svrDrive;
+    const measured = Number.isFinite(value) ? CASEGEN.vascularTone({ svrDrive: value }) : null;
+    review.hidden = !measured || measured.controlled;
+    if (!review.hidden) {
+      const summary = `上次循环查体（${edSampleText(report)}）：${measured.text}。`;
+      const label = review.querySelector('span');
+      if (label.textContent !== summary) label.textContent = summary;
+    }
   }
   const warning = $('#dWarn');
   warning.classList.toggle('eligible', assessment.ok);
@@ -5107,7 +5106,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
-  { v: '1.60.4', notes: ['急诊出院评估可回看本床已测得的异常血管张力及测量时间，方便复查循环与末梢灌注。'] },
+  { v: '1.60.4', notes: ['N1–N5 的出院评估可回看已测得的异常血管张力及测量时间。N6、N7 的出院评估只显示整体是否达标，查体结果可从本床报告复阅。'] },
   { v: '1.60.3', notes: ['修正骤停前的休克倒计时在持续恢复灌注后仍影响下一次休克的问题。', '骤停患者灌注稳定后再次恶化时，即使心律相同，也会提示床位并恢复 1×。', '修正旧存档的抢救计时与骤停病因归档。'] },
   { v: '1.60.2', notes: ['修正危重患者部分改善、稳定后复发和 VA-ECMO 撤除时的抢救计时。', '复苏后达标结算显示「复苏成功，转入监护」，沿用原有评分与成就。'] },
   { v: '1.60.1', notes: ['缩短床旁和床位列表中的危急状态标签，详细操作提示保留在告警中。'] },

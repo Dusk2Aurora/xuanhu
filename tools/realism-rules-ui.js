@@ -292,36 +292,77 @@ async function testEmergencyAssessmentRefresh(page) {
   assert.equal(await recordCount(page), 1);
 }
 
-async function testCirculationReview(page) {
-  await page.evaluate(() => window.__LIFE_GAME.startCase(CASEGEN.generate(6, 301448536), true, 6));
+async function openWangDischargeAssessment(page, difficulty) {
+  await page.evaluate(level => window.__LIFE_GAME.startCase(CASEGEN.generate(level, 301448536), true, level), difficulty);
   await page.locator('#admissionIntro').click();
   await page.locator('#btnMenu').click();
   await page.locator('#sheet.on').getByText('出院评估', { exact: true }).click();
-  const review = page.locator('#edToneReview');
-  assert.equal(await review.isVisible(), false);
-  const reading = await page.evaluate(() => {
+  assert.equal(await page.locator('#detail.on #dSub').innerText(), '王雪');
+}
+
+async function recordAbnormalCirculation(page) {
+  return page.evaluate(() => {
     const { S, E } = window.__LIFE_GAME;
     const report = E.examine(S, 'circulation');
-    S.svrDrive = 6.0;
+    const reading = CASEGEN.vascularTone({ svrDrive: report.values.svrDrive });
     window.advanceSimulation();
     window.advanceSimulation(420);
-    return CASEGEN.vascularTone({ svrDrive: report.values.svrDrive }).text;
+    return reading;
   });
-  assert.ok((await review.innerText()).includes(reading));
+}
+
+async function testEmergencyCirculationAssessment(page, difficulty) {
+  await openWangDischargeAssessment(page, difficulty);
+  const assessment = page.locator('#detail.on');
+  const summary = ['暂未达到出院标准，请结合床旁查体和已回报的检查复评。'];
+  assert.deepEqual(await assessment.locator('#dKv dd').allTextContents(), summary);
+  const reading = await recordAbnormalCirculation(page);
+  assert.equal(reading.controlled, false);
+  assert.deepEqual(await assessment.locator('#dKv dd').allTextContents(), summary);
+  assert.equal(await assessment.locator('#dWarn').isVisible(), false);
+
+  await page.locator('#detailX').click();
+  await page.locator('#sheet.on').getByText('出院评估', { exact: true }).click();
+  assert.deepEqual(await assessment.locator('#dKv dd').allTextContents(), summary);
+  await page.locator('#detailX').click();
+  await page.locator('#sheetClose').click();
+  await page.locator('#btnBody').click();
+  const checks = page.locator('#sheet.on');
+  await checks.getByText('床旁查体', { exact: true }).click();
+  await checks.locator('.paired-actions').filter({ hasText: '循环与末梢灌注' })
+    .getByRole('button', { name: '上次记录' }).click();
+  assert.equal(await assessment.locator('#dName').innerText(), '循环与末梢灌注');
+  assert.ok((await assessment.locator('#dKv').innerText()).includes(reading.text));
+}
+
+async function testCirculationReview(page) {
+  await openWangDischargeAssessment(page, 5);
+  const assessment = page.locator('#detail.on');
+  const review = assessment.locator('#assessmentToneReview');
+  assert.match(await assessment.locator('#dWarn').innerText(), /血管收缩驱动/);
+  assert.equal(await review.isVisible(), false);
+  const reading = await recordAbnormalCirculation(page);
+  assert.equal(reading.controlled, false);
+  assert.ok((await review.innerText()).includes(reading.text));
   assert.match(await review.innerText(), /测量于 00:00:00/);
   await page.evaluate(() => {
     window.__LIFE_GAME.S.svrDrive = 1;
     window.advanceSimulation(420);
   });
   assert.equal(await review.isVisible(), false);
-  assert.match(await page.locator('#edDischargeStatus').innerText(), /暂未达到/);
+  assert.doesNotMatch(await assessment.locator('#dWarn').innerText(), /血管收缩驱动/);
   await page.evaluate(() => {
     window.__LIFE_GAME.S.svrDrive = 7;
     window.advanceSimulation(420);
   });
-  await review.getByRole('button').click();
-  assert.equal(await page.locator('#dName').innerText(), '循环与末梢灌注');
-  assert.ok((await page.locator('#dKv').innerText()).includes(reading));
+  await review.getByRole('button', { name: '查看循环查体记录' }).click();
+  assert.equal(await assessment.locator('#dName').innerText(), '循环与末梢灌注');
+  assert.ok((await assessment.locator('#dKv').innerText()).includes(reading.text));
+  await page.locator('#detailX').click();
+  await page.locator('#sheet.on').getByText('出院评估', { exact: true }).click();
+  await assessment.getByRole('button', { name: '查看心脏面板' }).click();
+  assert.equal(await page.locator('#opTitle').inputValue(), 'heart');
+  assert.equal(await assessment.isVisible(), false);
 }
 
 async function assertWardElapsed(page, expectedSeconds) {
@@ -423,6 +464,9 @@ async function main() {
     await withPage(browser, testReviewClearsAfterDischarge);
     await withPage(browser, testEmergencyAssessmentRefresh);
     await withPage(browser, testCirculationReview);
+    for (const difficulty of [6, 7]) {
+      await withPage(browser, page => testEmergencyCirculationAssessment(page, difficulty));
+    }
     await withPage(browser, page => testSuccessfulDischarges(page, 'penalized'));
     await withPage(browser, page => testSuccessfulDischarges(page, 'normal'));
     await withPage(browser, testNoPause);

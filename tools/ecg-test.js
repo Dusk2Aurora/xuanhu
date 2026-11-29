@@ -41,6 +41,10 @@ assert.deepEqual(hypercalcemic.beats, normocalcemic.beats);
 assert.ok(tPeakDelay(hypocalcemic.strip) - tPeakDelay(normal) >= 60);
 assert.ok(tPeakDelay(normal) - tPeakDelay(hypercalcemic.strip) >= 40);
 
+const inherited = trace(60, 4, { ca: 1.18, traits: [{ id: 'long_qt' }] });
+assert.deepEqual(inherited.beats, normocalcemic.beats);
+assert.ok(tPeakDelay(inherited.strip) - tPeakDelay(normal) >= 60);
+
 const vf = trace(0, 16, { rhythm: 'vf' });
 assert.equal(vf.beats.length, 0);
 assert.ok(Math.max(...vf.strip) - Math.min(...vf.strip) > 0.3);

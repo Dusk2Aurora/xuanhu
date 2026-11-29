@@ -98,6 +98,66 @@ const ok = (name, cond, detail) => { if (cond) { pass++; } else { fail++; consol
   ok('同时给药 → 记一条相互作用', n === 1, `记录 ${n} 条`);
 }
 
+// 全目录逐对核对两种开单顺序、连续暴露去重与疗程结束后再次开单。
+for (const { a, b, note } of globalThis.SUBSTANCES.INTERACTIONS) {
+  const find = name => globalThis.SUBSTANCES.ALL.find(item => item.n === name).id;
+  for (const [first, second] of [[find(a), find(b)], [find(b), find(a)]]) {
+    const S = E.create({ id: 'repeat-interaction', init: { ...CASEGEN.BASE } });
+    const giveBoth = () => { E.give(S, first); E.give(S, second); };
+    const warnings = () => S.log.filter(entry => entry[1].includes(note)).length;
+    giveBoth();
+    giveBoth();
+    ok(a + '+' + b + ' 首段合用提示一次', warnings() === 1);
+    for (const id of Object.keys(S.pumps || {})) E.stopPump(S, id);
+    S.t += 7 * 86400;
+    E.tick(S, 1);
+    giveBoth();
+    ok(a + '+' + b + ' 第二段合用重新提示', warnings() === 2);
+  }
+}
+
+// 对照仅相差阿片医嘱，分别检查拮抗期与拮抗消退后的联合药效。
+for (const [opioid, sedative] of [['morphine', 'diazepam'], ['fentanyl', 'midazolam'], ['morphine', 'zolpidem']]) {
+  const spec = { id: 'opioid-interaction', init: { ...CASEGEN.BASE } };
+  const control = E.create(spec), combination = E.create(spec);
+  E.give(combination, opioid);
+  for (const S of [control, combination]) {
+    E.give(S, sedative);
+    E.give(S, 'naloxone');
+    E.tick(S, 15 * 60);
+  }
+  ok(opioid + '/' + sedative + ' 拮抗期间保留镇静药自身效应',
+    control.mod.gcs < 0 && combination.mod.gcs === control.mod.gcs && combination.mod.rr === control.mod.rr);
+  for (const S of [control, combination]) E.tick(S, 31 * 60);
+  ok(opioid + '/' + sedative + ' 拮抗消退后仍有联合抑制',
+    combination.mod.rr < control.mod.rr && combination.mod.gcs < control.mod.gcs);
+}
+{
+  const S = E.create({ id: 'antagonist-only', init: { ...CASEGEN.BASE } });
+  E.give(S, 'naloxone');
+  S.pk.at(-1).eff = { rr: 5, gcs: 3 }; // 旧档曾保存这两个直接效应。
+  E.tick(S, 60);
+  ok('无阿片时旧医嘱不会额外兴奋呼吸或意识', S.mod.rr === 0 && S.mod.gcs === 0);
+}
+
+// 开泵和普通给药共用相互作用提示；未输入即停泵不会产生暴露。
+for (const [pump, other] of [['norepi', 'chlorpromazine'], ['heparin', 'aspirin']]) {
+  for (const pumpFirst of [true, false]) {
+    const S = E.create('hyperkalemia');
+    const start = () => E.give(S, pump, undefined, '持续静脉泵入');
+    if (pumpFirst) start();
+    E.give(S, other);
+    if (!pumpFirst) start();
+    E.give(S, other);
+    ok(pump + ' 两种开单顺序各提示一次', S.log.filter(l => l[1].includes('相互作用')).length === 1);
+  }
+  const S = E.create('hyperkalemia');
+  E.give(S, pump, undefined, '持续静脉泵入');
+  E.stopPump(S, pump);
+  E.give(S, other);
+  ok(pump + ' 未输入即停泵无提示', !S.log.some(l => l[1].includes('相互作用')));
+}
+
 /* 固定总量的胰岛素泵入：开始、逐步给药、存档续接与结束 */
 {
   const S = E.create('dka');

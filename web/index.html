@@ -442,17 +442,17 @@ button.drow:disabled { opacity: .7; cursor: default; }
   background: rgb(35 20 29 / 49%);
 }
 .detail.on { display: flex; }
-.detail .card {
-  position: relative;
+.detail .detail-panel {
+  display: flex;
+  flex-direction: column;
   width: min(450px, 100%);
   max-height: 100%;
   padding: 18px;
-  overflow: auto;
-  overscroll-behavior: contain;
   border-radius: 15px;
   background: var(--card);
   box-shadow: var(--shadow);
 }
+.detail .card { min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .detail h4 { margin: 0 40px 3px 0; font-size: 18px; }
 .detail .sub { margin-bottom: 12px; color: var(--ink-2); font-size: 12px; }
 .detail dl { display: grid; grid-template-columns: minmax(60px, auto) minmax(0, 1fr); gap: 8px 12px; margin: 0 0 12px; }
@@ -460,8 +460,20 @@ button.drow:disabled { opacity: .7; cursor: default; }
 .detail dd { margin: 0; overflow-wrap: anywhere; }
 .detail .warn { padding: 9px 11px; border-radius: 8px; background: var(--danger-bg); color: var(--red); white-space: pre-wrap; }
 .detail .warn.eligible { background: var(--subtle); color: var(--green); }
-.detail .x { position: absolute; top: 6px; right: 6px; }
-#detail[data-view="operation-log"] .card, #detail[data-view="infusions"] .card { width: min(560px, 100%); }
+.detail .detail-heading {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.detail .detail-heading h4 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 540px) {
+  #detail[data-view="reports"] #dKv,
+  #detail[data-view="report-type"] #dKv { grid-template-columns: minmax(0, 1fr); }
+  #detail details[data-report-id] dl { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+}
+#detail[data-view="operation-log"] .detail-panel, #detail[data-view="infusions"] .detail-panel { width: min(560px, 100%); }
 #detail[data-view="operation-log"] #dKv {
   max-height: 58vh; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none;
   grid-template-columns: max-content minmax(0, 1fr); gap: 0 12px; line-height: 1.5;
@@ -526,7 +538,7 @@ button.drow:disabled { opacity: .7; cursor: default; }
 #infusionPanel .is-pump .infusion-progress { accent-color: var(--green); }
 #infusionPanel .is-paused .infusion-state { color: var(--amber); }
 
-#detail.case-review .card {
+#detail.case-review .detail-panel {
   width: min(760px, 100%);
   padding: clamp(12px, 3vw, 22px);
 }
@@ -1029,12 +1041,16 @@ button.drow:disabled { opacity: .7; cursor: default; }
 </div>
 
 <div class="detail" id="detail" role="dialog" aria-modal="true" aria-labelledby="dName">
-  <div class="card">
-    <button class="x" id="detailX" type="button" aria-label="关闭">×</button>
-    <h4 id="dName"></h4>
-    <div class="sub" id="dSub"></div>
-    <dl id="dKv"></dl>
-    <div class="warn" id="dWarn"></div>
+  <div class="detail-panel">
+    <div class="detail-heading">
+      <h4 id="dName"></h4>
+      <button class="x" id="detailX" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="card">
+      <div class="sub" id="dSub"></div>
+      <dl id="dKv"></dl>
+      <div class="warn" id="dWarn"></div>
+    </div>
   </div>
 </div>
 

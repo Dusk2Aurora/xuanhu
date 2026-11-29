@@ -24,9 +24,8 @@ async function main() {
     const rows = page.locator('#sheetList');
     const choose = text => rows.getByText(text, { exact: true }).click();
     const close = () => page.locator('#sheetClose').click();
-    const advanced = async name => {
+    const procedure = async name => {
       await openOperationGroup(page, 'procedures');
-      await choose('高级设备与介入');
       await choose(name);
     };
     const runClock = (seconds, labetalol = false) => page.evaluate(([seconds, give]) => {
@@ -40,7 +39,7 @@ async function main() {
     }, [seconds, labetalol]);
     const cost = () => page.evaluate(() => window.__LIFE_GAME.S.cost);
     const initial = await cost();
-    await advanced(options.surgery);
+    await procedure(options.surgery);
     assert.match(await rows.innerText(), /尚缺本床主动脉 CTA/);
     await close();
     assert.equal(await cost(), initial);
@@ -54,14 +53,14 @@ async function main() {
     await choose(options.scan);
     await close();
     await runClock(8 * 60, true);
-    await advanced(options.surgery);
+    await procedure(options.surgery);
     await choose('申请' + options.surgery);
     assert.equal(await page.evaluate(() => window.__LIFE_GAME.S.aorticSurgeryStartedAt), undefined);
     await choose('手术室控温与灌注');
     await choose('确认在本床启用');
     await close();
     await runClock(14 * 60);
-    await advanced(options.surgery);
+    await procedure(options.surgery);
     assert.match(await rows.innerText(), /准备就绪/);
     await choose('申请' + options.surgery);
     assert.ok(await page.evaluate(() => window.__LIFE_GAME.S.aorticSurgeryStartedAt > 0));
@@ -76,9 +75,9 @@ async function main() {
     await choose(options.scan);
     await close();
     await runClock(9 * 60, true);
-    await advanced(options.surgery);
+    await procedure(options.surgery);
     assert.match(await rows.innerText(), /尚未证实这项术式/);
-    await choose('返回高级设备与介入');
+    await choose('返回手术与介入');
     await choose(options.tevar);
     assert.match(await rows.innerText(), /准备就绪/);
     await choose('申请' + options.tevar);

@@ -413,7 +413,7 @@ const RULES = {
       c:'急性胸痛需要排查主动脉病变', d:'尽快明确受累范围', s:'影像与超声中开主动脉 CTA' },
     { id:'aortaPreparation', when: S => EMERGENCY_CASES.aorticSurgeryStatus(S) === 'preparation',
       c:'CTA 支持升主动脉和弓部受累', d:'联系心外科团队，建立控温与灌注准备',
-      s:'在高级设备与介入中启动手术室体外循环与控温准备，观察体温和循环连续达标' },
+      s:'在「操作 → 高级支持」中启动手术室体外循环与控温准备，观察体温和循环连续达标' },
     { id:'aortaSurgery', when: S => EMERGENCY_CASES.aorticSurgeryStatus(S) === 'ready',
       c:'已具备置换术准备条件', d:'及时开展心外科急诊手术', s:'启动升主动脉置换并持续监测灌注' },
     { id:'aortaImpulse', when: aorticImpulseHigh,

@@ -1517,10 +1517,9 @@ function openRespiratorySettings(patient) {
   });
 }
 
-function openAdvancedCare(patient) {
-  if (!isCurrentPatient(patient)) return;
+function advancedCareRows(patient) {
   const central = E.accessOptions(patient).find(option => option.type === 'cvc');
-  const rows = [accessOptionRow(patient, central, () => openAdvancedCare(patient))];
+  const rows = [accessOptionRow(patient, central, () => openActionSheet(patient, 'advanced'))];
   for (const [id, device] of Object.entries(E.ADVANCED_DEVICES)) {
     const state = E.advancedDevice(patient, id);
     if (id === 'aorticBypass' && !E.aorticBypassIndicated(patient) && state.startedAt == null) continue;
@@ -1529,19 +1528,7 @@ function openAdvancedCare(patient) {
     rows.push({ n: device.name, tag,
       amt: '查看', run: () => openDeviceOrder(patient, id) });
   }
-  for (const id of ['aortic_replacement', 'tevar']) {
-    const surgery = E.ACTIONS[id];
-    rows.push({ n: surgery.name, tag: id === 'tevar' ? '血管腔内介入' : '心外科',
-      amt: money(surgery.cost), run: () => openAorticOrder(patient, id) });
-  }
-  rows.push({ n: PE_INTERVENTION.name, tag: PE_INTERVENTION.status(patient), amt: money(PE_INTERVENTION.cost),
-    run: () => openThrombectomy(patient) });
-  openSheet('高级设备与介入', `床位 ${activeIdx + 1} · ${patient.patient.name}`, rows, patient);
-  Object.assign($('#sheetTitle').dataset, {
-    view: 'advanced-care',
-    bypass: String(E.aorticBypassIndicated(patient)),
-    accessAttempt: E.accessState(patient).attempt?.id ?? '',
-  });
+  return rows;
 }
 
 function openAorticOrder(patient, id) {
@@ -1565,7 +1552,7 @@ function openAorticOrder(patient, id) {
     rows.push({ n: '申请' + surgery.name, tag: status === 'ready' ? '准备就绪' : '准备中',
       amt: money(surgery.cost), run: () => performAction(id, surgery) });
   }
-  rows.push({ n: '返回高级设备与介入', tag: '', amt: '返回', run: () => openAdvancedCare(patient) });
+  rows.push({ n: '返回手术与介入', tag: '', amt: '返回', run: () => openActionSheet(patient, 'procedures') });
   openSheet(surgery.name, patient.patient.name, rows, patient);
   Object.assign($('#sheetTitle').dataset, { view: 'aortic-order', surgery: id, stage: status, report: report?.id || '' });
   refreshAorticOrder(patient);
@@ -1616,10 +1603,6 @@ function openDeviceOrder(patient, id) {
       (estimate == null ? '' : '，预计新增自付 ' + money(estimate)) },
     { sec: '<span id="deviceProgress"></span>' },
   ];
-  if (id === 'ttm' && !active) {
-    rows.push({ n: '高热或热射病：前往体温处置', tag: '全身物理降温', amt: '查看',
-      run: () => openTemperatureSheet(patient) });
-  }
   if (active && device.startCost > 0) {
     if (trial) rows.push({ sec: '<span id="deviceTrialBaseline"></span>' });
     rows.push({ sec: '<span id="deviceReadings"></span>' });
@@ -1636,7 +1619,7 @@ function openDeviceOrder(patient, id) {
       amt: active && thermal ? '复温' : active ? '停机' : '开机', run: () => deviceAction(!active) });
   if (id === 'aorticBypass') rows.push({ n: '查看主动脉置换准备', tag: '心外科', amt: '查看',
     run: () => openAorticOrder(patient, 'aortic_replacement') });
-  rows.push({ n: '返回高级设备与介入', tag: '', amt: '返回', run: () => openAdvancedCare(patient) });
+  rows.push({ n: '返回高级支持', tag: '', amt: '返回', run: () => openActionSheet(patient, 'advanced') });
   openSheet(device.name, `床位 ${activeIdx + 1} · ${patient.patient.name}`, rows, patient);
   $('#sheetTitle').dataset.view = 'device';
   $('#deviceProgress').dataset.device = id;
@@ -1729,9 +1712,8 @@ function openTpeOrder(patient) {
   if (state.status === 'paused') rows.push(action('继续血浆置换', state.reason || '沿用进度和本次费用', '继续', 'restore', !state.canResume));
   if (state.canStop) rows.push(action('确认提前结束', '结束本床疗程', '结束', false));
   if (isEDIntake(patient)) rows.push({ n: '意识与抽搐评估', tag: '记录本次查体', amt: '查体', run: () => performExam(patient, 'neuro') });
-  rows.push({ n: '查看本床报告', tag: '复阅采样时间和此前结果', amt: '查看', run: openReports });
   if (state.startedAt != null) rows.push({ n: '操作日志', tag: '查看各次置换回执', amt: '查看', run: () => openOperationLog(patient) });
-  rows.push({ n: '返回高级设备与介入', tag: '', amt: '返回', run: () => openAdvancedCare(patient) });
+  rows.push({ n: '返回高级支持', tag: '', amt: '返回', run: () => openActionSheet(patient, 'advanced') });
   openSheet(device.name, `床位 ${activeIdx + 1} · ${patient.patient.name}`, rows, patient);
   Object.assign($('#sheetTitle').dataset, { view: 'tpe', ...tpePanelState(state, access) });
   refreshTpeOrder(patient);
@@ -1798,7 +1780,7 @@ function openThrombectomy(patient) {
   } });
   if (patient.peIntervention) rows.push({ sec: procedure.status(patient) + ' · ' + (procedure.active(patient) ?
     '预计完成于 ' + caseTime(patient.peIntervention.dueAt) : '完成于 ' + caseTime(patient.peIntervention.completedAt)) });
-  rows.push({ n: '返回高级设备与介入', tag: '', amt: '返回', run: () => openAdvancedCare(patient) });
+  rows.push({ n: '返回手术与介入', tag: '', amt: '返回', run: () => openActionSheet(patient, 'procedures') });
   openSheet(procedure.name, patient.patient.name, rows, patient);
   $('#sheetTitle').dataset.view = 'thrombectomy';
   $('#sheetTitle').dataset.active = String(procedure.active(patient));
@@ -1809,30 +1791,42 @@ const ACTION_GROUPS = [
   ['resuscitation', '复苏与心律', ['cpr', 'defib', 'cardioversion', 'pace', 'valsalva', 'pericardio', 'pericardialDrain']],
   ['respiratory', '气道与呼吸', ['intubate', 'oxygen', 'oxygen_off', 'extubate', 'needle', 'chestTube']],
   ['trauma', '创伤与止血', ['tourniquet', 'spinal_motion_restriction', 'surgery', 'trauma_hemostasis', 'endoscopy']],
-  ['procedures', '手术与介入', ['advanced_care', 'pci', 'craniotomy', 'delivery']],
+  ['procedures', '手术与介入', ['pci', 'craniotomy', 'delivery', 'aortic_replacement', 'tevar', 'pe_thrombectomy']],
   ['support', '床旁支持', ['vascular_access', 'temperature', 'catheter', 'pause_admission_medication', 'hyponatremia_care']],
+  ['advanced', '高级支持', []],
   ['blood', '血液净化与中毒', ['dialysis', 'hemoperfusion', 'lavage']],
 ];
 const expandedActionGroups = new WeakMap();
 
-function openActionSheet(patient) {
+function actionPanelState(patient) {
+  return {
+    tpeActive: String(!!patient.advancedCare?.tpe?.active),
+    bypass: String(E.aorticBypassIndicated(patient)),
+    accessAttempt: String(E.accessState(patient).attempt?.id ?? ''),
+  };
+}
+
+function openActionSheet(patient, groupToOpen) {
   if (!isCurrentPatient(patient)) return;
   if (!expandedActionGroups.has(patient)) expandedActionGroups.set(patient, new Set());
-  openSheet('操作', patient.patient.name + ' · 急救与介入', actionRows(patient), patient, expandedActionGroups.get(patient));
-  Object.assign($('#sheetTitle').dataset, { view: 'operations', tpeActive: String(!!patient.advancedCare?.tpe?.active) });
+  const expanded = expandedActionGroups.get(patient);
+  if (groupToOpen) expanded.add(groupToOpen);
+  openSheet('操作', patient.patient.name + ' · 急救与介入', actionRows(patient), patient, expanded);
+  Object.assign($('#sheetTitle').dataset, { view: 'operations', ...actionPanelState(patient) });
 }
 
 function actionRows(patient) {
   const ed = isEDIntake(patient);
   const canRequestObstetrics = ed ? patient.patient.sex === '女' : patient.tags.includes('preeclampsia');
   const actions = new Map(Object.entries(E.ACTIONS)
-    .filter(([id]) => !['aortic_replacement', 'tevar'].includes(id) && (id !== 'delivery' || canRequestObstetrics))
+    .filter(([id]) => id !== 'delivery' || canRequestObstetrics)
     .map(([id, action]) => [id, actionRow(patient, id, action)]));
   actions.set('vascular_access', { n: '血管通路', tag: accessSummaryTag(patient), amt: '查看', run: () => openRoutineAccess(patient) });
-  actions.set('advanced_care', { n: '高级设备与介入', tag: '中心静脉置管 · 生命支持 · 血浆置换 · 亚低温 · 血管手术', amt: '查看', run: () => openAdvancedCare(patient) });
+  actions.set('pe_thrombectomy', { n: PE_INTERVENTION.name, tag: PE_INTERVENTION.status(patient), amt: money(PE_INTERVENTION.cost),
+    run: () => openThrombectomy(patient) });
   actions.set('temperature', { n: '体温处置', tag: '高热 / 热射病物理降温 · 被动保暖', amt: '查看', run: () => openTemperatureSheet(patient) });
   const groups = ACTION_GROUPS.map(([group, label, ids]) => {
-    const rows = ids.map(id => actions.get(id)).filter(Boolean);
+    const rows = group === 'advanced' ? advancedCareRows(patient) : ids.map(id => actions.get(id)).filter(Boolean);
     for (const id of ids) actions.delete(id);
     return { group, label, rows };
   });
@@ -1841,6 +1835,10 @@ function actionRows(patient) {
 }
 
 function actionRow(patient, id, a) {
+  if (id === 'aortic_replacement' || id === 'tevar') return {
+    n: a.name, tag: id === 'tevar' ? '血管腔内介入' : '心外科',
+    amt: money(a.cost), run: () => openAorticOrder(patient, id),
+  };
   if (id === 'delivery' && isEDIntake(patient)) return {
     n: '产科会诊', tag: '', amt: '评估', run: () => {
       const weeks = E.knownResults(patient).gestationalWeeks?.value;
@@ -2820,22 +2818,22 @@ function renderHUD() {
     if (panel.view === 'access') refreshAccessSheet(S);
     const skinButton = $('#sheetList [data-skin-test]');
     if (skinButton) refreshDrugSkinTest(S, skinButton);
-    const accessTag = $('#sheetList [data-access-summary]');
-    if (accessTag) {
+    const accessTags = document.querySelectorAll('#sheetList [data-access-summary]');
+    if (accessTags.length) {
       const summary = accessSummary(S);
-      if (accessTag.textContent !== summary) accessTag.textContent = summary;
+      for (const tag of accessTags) if (tag.textContent !== summary) tag.textContent = summary;
     }
     if (panel.view === 'device') refreshDeviceOrder(S);
     if (panel.view === 'tpe') refreshTpeOrder(S);
-    if (panel.view === 'operations' && panel.tpeActive !== String(!!S.advancedCare?.tpe?.active)) openActionSheet(S);
+    if (panel.view === 'operations' && Object.entries(actionPanelState(S)).some(([key, value]) => panel[key] !== value)) {
+      openActionSheet(S);
+    }
     if (panel.view === 'aortic-order') refreshAorticOrder(S);
     const tpeStatus = $('#sheetList [data-tpe-status]');
     if (tpeStatus) {
       const label = TPE_STATUS[E.advancedDevice(S, 'tpe').status];
       if (tpeStatus.textContent !== label) tpeStatus.textContent = label;
     }
-    if (panel.view === 'advanced-care' && (panel.bypass !== String(E.aorticBypassIndicated(S)) ||
-        panel.accessAttempt !== (E.accessState(S).attempt?.id ?? ''))) openAdvancedCare(S);
     if (panel.view === 'thrombectomy' && (panel.active !== String(PE_INTERVENTION.active(S)) ||
         panel.canRequest !== String(PE_INTERVENTION.canRequest(S)))) openThrombectomy(S);
   }
@@ -5058,7 +5056,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
-  { v: '1.60.0', notes: ['严重低灌注、缺氧及中枢衰竭持续时会发出预警，快进恢复到 1×，为抢救留出时间。死亡结算分别记录直接机制与可追溯的基础病因。', '各床首次打开操作菜单时所有分类收起，手动展开后保留选择。', '修复术语表连续输入时搜索框失去焦点的问题。'] },
+  { v: '1.60.0', notes: ['严重低灌注、缺氧及中枢衰竭持续时会发出预警，快进恢复到 1×，为抢救留出时间。死亡结算分别记录直接机制与可追溯的基础病因。', '操作菜单新增独立的「高级支持」折叠分类。首次打开时所有分类收起，手动展开后保留选择。', '亚低温面板移除热射病降温快捷入口，治疗性血浆置换面板移除「查看本床报告」。', '修复术语表连续输入时搜索框失去焦点的问题。'] },
   { v: '1.59.8', notes: ['会诊码只分享病例开局，长时间治疗后也可用短码从头接诊。', '操作按用途折叠，中央脉搏移到检查中的床旁查体。', '心律病例稳定后可直接出院。临时起搏需有适应证，已起搏的患者按生命体征评估。'] },
   { v: '1.59.7', notes: ['第 6 级「急诊首诊」保留自主取证和操作失败，使用常规急诊病例。', '新增第 7 级「专科首诊」，承接原第 6 级的专科与稀有病例及病程强度。旧床位和会诊码仍可继续。'] },
   { v: '1.59.6', notes: ['高级设备新增治疗性血浆置换，重症肝衰可经中心静脉通路启动，按疗程收费。', '修正肝衰先改善后突然恶化的病程。乳果糖缓解脑病，供体凝血因子的暂时作用会标在报告上。', '普通血透按碱缺口补碱，避免连续透析时碳酸氢根持续升高。'] },

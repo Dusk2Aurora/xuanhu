@@ -177,8 +177,7 @@ async function main() {
     assert.deepEqual(treated.lines.map(line => line.type), ['io']);
     await closeSheet();
 
-    await openOperationGroup(page, 'procedures');
-    await choose('高级设备与介入');
+    await openOperationGroup(page, 'advanced');
     const central = rows.getByRole('button', { name: /^超声引导中心静脉置管/ });
     assert.equal(await central.count(), 1);
     assert.doesNotMatch(await central.innerText(), /概率|失败率|%|左侧|右侧|泵位|目标血管|充盈|躁动/);
@@ -186,13 +185,13 @@ async function main() {
     assert.match(await rows.innerText(), /骨内置管.*超声引导中心静脉置管/);
     assert.deepEqual(await state(), treated);
     await choose('取消');
-    assert.match(await title.innerText(), /高级设备与介入/);
+    assert.ok(await page.locator('#sheet.on details[data-action-group="advanced"][open]').isVisible());
     await central.click();
     await choose('确认更换');
     assert.match(await title.innerText(), /置管进度/);
     assert.deepEqual((await state()).lines.map(line => line.type), ['io']);
     await advance(20);
-    assert.match(await title.innerText(), /高级设备与介入/);
+    assert.ok(await page.locator('#sheet.on details[data-action-group="advanced"][open]').isVisible());
     const finished = await state();
     assert.deepEqual(finished.lines.map(line => line.type), ['cvc']);
     assert.ok(await central.isDisabled());

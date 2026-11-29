@@ -15,13 +15,19 @@ async function main() {
     await enterWard(page, { admit: true });
     const sheet = page.locator('#sheet.on');
     const choose = name => sheet.locator('.drow .nm').filter({ hasText: new RegExp('^' + name + '$') }).click();
-    const open = async () => { await openOperationGroup(page, 'procedures'); await choose('高级设备与介入'); };
+    const open = () => openOperationGroup(page, 'advanced');
     const game = () => page.evaluate(() => {
       const { S, E } = window.__LIFE_GAME;
       return { cost: S.deviceCost || 0, setup: S.deviceSetupCost || 0, time: S.t, status: E.advancedDevice(S, 'vaEcmo') };
     });
 
-    await open();
+    await page.locator('#btnOps').click();
+    const advancedGroup = sheet.locator('#sheetList > details[data-action-group="advanced"]');
+    assert.match(await advancedGroup.locator('summary').textContent(), /^高级支持/);
+    assert.equal(await advancedGroup.getAttribute('open'), null);
+    assert.equal(await advancedGroup.getByText('VA-ECMO', { exact: true }).isVisible(), false);
+    assert.equal(await sheet.locator('[data-action-group="procedures"]').getByText('VA-ECMO', { exact: true }).count(), 0);
+    await advancedGroup.locator('summary').click();
     await choose('VA-ECMO');
     const quote = await sheet.innerText();
     assert.match(quote, /45000\.00/);
@@ -30,11 +36,11 @@ async function main() {
     assert.equal((await game()).cost, 0);
     await choose('确认在本床启用');
     assert.equal((await game()).status.active, true);
-    await choose('返回高级设备与介入');
+    await choose('返回高级支持');
     await choose('VV-ECMO');
     await choose('确认在本床启用');
     assert.ok((await game()).cost < 45010, '同床不能同时开两个 ECMO 模式或重复计开机费');
-    await choose('返回高级设备与介入');
+    await choose('返回高级支持');
     await choose('VA-ECMO');
     assert.match(await sheet.locator('#deviceReadings').innerText(), /血压.*血氧.*心率.*末梢灌注/);
     await choose('开始试撤');
@@ -77,7 +83,7 @@ async function main() {
       ['持续脑电监测', '恢复脑电采集', '确认试撤后停机'],
       ['亚低温治疗', '恢复原支持', '结束试撤并受控复温'],
     ]) {
-      await choose('返回高级设备与介入');
+      await choose('返回高级支持');
       await choose(name);
       await choose('确认在本床启用');
       const setup = (await game()).setup;
@@ -121,7 +127,10 @@ async function main() {
     const start = sheet.getByRole('button', { name: /确认在本床启用/ });
     assert.ok(await start.isDisabled());
     assert.match(await start.textContent(), /复苏/);
-    await choose('高热或热射病：前往体温处置');
+    assert.equal(await sheet.getByText('高热或热射病：前往体温处置', { exact: true }).count(), 0);
+    await page.locator('#sheetClose').click();
+    await openOperationGroup(page, 'support');
+    await choose('体温处置');
     await choose('物理降温');
     assert.equal(await page.evaluate(() => !!window.__LIFE_GAME.S.env.cooling), true);
     assert.equal(await page.evaluate(() => window.__LIFE_GAME.S.deviceSetupCost || 0), 0);
@@ -144,6 +153,12 @@ async function main() {
       const { S, E } = window.__LIFE_GAME;
       return { cost: S.deviceCost || 0, ...E.getTpeStatus(S) };
     });
+    await openTpe();
+    assert.equal(await sheet.getByText('查看本床报告', { exact: true }).count(), 0);
+    await page.locator('#sheetClose').click();
+    await page.locator('#btnBlood').click();
+    await page.locator('#detail.on[data-view="reports"]').waitFor();
+    await page.locator('#detailX').click();
     await openTpe();
     assert.match(await sheet.innerText(), /12000\.00/);
     assert.ok(await startTpe.isDisabled());

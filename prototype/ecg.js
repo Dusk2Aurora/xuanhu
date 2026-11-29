@@ -11,8 +11,14 @@ const LABELS = Object.freeze({
   complete_block: '三度房室传导阻滞', monomorphic_vt: '单形性室速', pulseless_vt: '单形性室速',
 });
 const AF_INTERVALS = [0.61, 1.22, 0.83, 1.41, 0.72, 1.07, 1.35, 0.79];
+const PVC_COUPLING = 0.62;
+
+function hasVentricularEctopy(patient) {
+  return patient.rhythm === 'sinus' && !!patient.ventricularEctopy;
+}
 
 function rhythmLabel(patient) {
+  if (hasVentricularEctopy(patient)) return '窦性心律伴室性早搏';
   if (patient.rhythm === 'complete_block' && patient.paced) return '心室起搏（三度房室传导阻滞）';
   return LABELS[patient.rhythm] || '心律未识别';
 }
@@ -54,9 +60,14 @@ function effusionGain(load, beat) {
   return 1 - attenuation - (beat % 2) * alternation;
 }
 
-function sinus(phase, rr, patient) {
-  const sinceR = phase * rr, untilR = sinceR - rr;
+function wideVentricularComplex(nearR) {
+  return 0.94 * bump(nearR, 0, 0.031) - 0.34 * bump(nearR, 0.065, 0.025);
+}
+
+function sinus(phase, interval, patient, rr = interval, previousEctopic = false, nextEctopic = false) {
+  const sinceR = phase * interval, untilR = sinceR - interval;
   const nearR = phase < 0.5 ? sinceR : untilR;
+  const ectopicComplex = phase < 0.5 ? previousEctopic : nextEctopic;
   const rhythm = patient.rhythm;
   const paced = rhythm === 'complete_block' && patient.paced;
   const potassium = patient.k ?? 4;
@@ -69,10 +80,11 @@ function sinus(phase, rr, patient) {
   const rateScale = Math.sqrt(rr);
   const normalTCentre = Math.min(0.28 * rateScale, 0.52 * rr);
   const tCentre = Math.min(normalTCentre + qtShift(patient.ca, patient.traits?.some(t => t.id === 'long_qt')) * rateScale, 0.62 * rr);
-  const p = rhythm === 'sinus' ? 0.14 * (1 - highK) * bump(untilR, -pr, Math.min(0.023, rr * 0.055)) : 0;
-  const q = -0.13 * bump(nearR, -0.021 * qrs, 0.006 * qrs);
-  const r = (1 - 0.20 * wide) * bump(nearR, 0, 0.011 * qrs);
-  const s = -0.24 * bump(nearR, 0.027 * qrs, 0.009 * qrs);
+  const p = rhythm === 'sinus' && !nextEctopic ? 0.14 * (1 - highK) * bump(untilR, -pr, Math.min(0.023, rr * 0.055)) : 0;
+  const complex = ectopicComplex ? wideVentricularComplex(nearR) :
+    -0.13 * bump(nearR, -0.021 * qrs, 0.006 * qrs) + (1 - 0.20 * wide) * bump(nearR, 0, 0.011 * qrs) -
+    0.24 * bump(nearR, 0.027 * qrs, 0.009 * qrs);
+  if (previousEctopic) return p + complex - 0.21 * bump(sinceR, Math.min(0.22 * rateScale, 0.56 * rr), 0.038);
   const t = (0.28 + 0.34 * highK - 0.24 * lowK) * bump(sinceR, tCentre, Math.min(0.052 - 0.025 * highK, 0.095 * rr));
   const u = 0.22 * lowK * bump(sinceR, tCentre + Math.min(0.15 * rateScale, 0.17 * rr), Math.min(0.037, 0.06 * rr));
   const coronarySt = !patient.reperfused && canReadStSegment(patient)
@@ -82,7 +94,7 @@ function sinus(phase, rr, patient) {
     unit((tCentre - sinceR) / 0.045);
   const pacingSpike = paced ? 0.45 * bump(nearR, -0.055, 0.0025) : 0;
   const digitalisSt = -0.17 * digoxin * bump(sinceR, tCentre * 0.58, tCentre * 0.22);
-  return p + q + r + s + t + u + st + digitalisSt + pacingSpike;
+  return p + complex + t + u + st + digitalisSt + pacingSpike;
 }
 
 function fibrillation(t) {
@@ -97,7 +109,7 @@ function ventricularWave(phase, rr, patient, seconds) {
   switch (patient.rhythm) {
     case 'monomorphic_vt':
     case 'pulseless_vt':
-      return 0.94 * bump(nearR, 0, 0.031) - 0.34 * bump(nearR, 0.065, 0.025) -
+      return wideVentricularComplex(nearR) -
         0.16 * bump(sinceR, Math.min(0.19, 0.56 * rr), 0.035);
     case 'af':
       return sinus(phase, rr, patient) + 0.14 * fibrillation(seconds + 0.3);
@@ -127,6 +139,13 @@ class EcgMonitor {
 
   pause() { this.lastSample = null; }
 
+  beatInterval(rr) {
+    if (this.rhythm === 'af') return rr * AF_INTERVALS[this.beatIndex];
+    // Coupling and pause together span two sinus intervals.
+    if (this.ectopicBeat) return rr * (2 - PVC_COUPLING);
+    return this.nextEctopicBeat ? rr * PVC_COUPLING : rr;
+  }
+
   update(patient, now) {
     if (patient !== this.patient) {
       this.clear();
@@ -141,9 +160,17 @@ class EcgMonitor {
       this.phase = 0.6;
       this.beatIndex = 0;
       this.ventricularBeat = 0;
+      this.ectopicBeat = this.nextEctopicBeat = false;
       this.rhythm = patient.rhythm;
     }
     const rr = patient.hr > 0 ? 60 / patient.hr : 0;
+    const ventricularEctopy = hasVentricularEctopy(patient);
+    // Cancel a pending PVC while the tracing still shows the previous complex.
+    if (!ventricularEctopy && this.nextEctopicBeat && this.phase < 0.5) {
+      this.phase *= PVC_COUPLING;
+      this.nextEctopicBeat = false;
+    }
+    let interval = this.beatInterval(rr);
     let rPeak = false;
     while (this.lastSample + STEP_MS <= now) {
       this.lastSample += STEP_MS;
@@ -151,7 +178,6 @@ class EcgMonitor {
       if (this.rhythm === 'vf') {
         voltage = fibrillation(this.lastSample / 1000);
       } else if (this.rhythm !== 'asystole' && Object.hasOwn(LABELS, this.rhythm) && rr > 0) {
-        let interval = this.rhythm === 'af' ? rr * AF_INTERVALS[this.beatIndex] : rr;
         this.phase += STEP_MS / (1000 * interval);
         if (this.phase >= 1) {
           this.phase -= 1;
@@ -159,14 +185,21 @@ class EcgMonitor {
           this.ventricularBeat++;
           if (this.rhythm === 'af') {
             this.beatIndex = (this.beatIndex + 1) % AF_INTERVALS.length;
-            const nextInterval = rr * AF_INTERVALS[this.beatIndex];
-            this.phase *= interval / nextInterval;
-            interval = nextInterval;
+          } else if (this.rhythm === 'sinus') {
+            this.ectopicBeat = this.nextEctopicBeat;
+            // Model one early ventricular complex after every two sinus complexes.
+            this.nextEctopicBeat = ventricularEctopy && !this.ectopicBeat && this.ventricularBeat % 3 === 1;
           }
+          const nextInterval = this.beatInterval(rr);
+          this.phase *= interval / nextInterval;
+          interval = nextInterval;
         }
         // The samples just before and after R belong to the same complex.
         const beat = this.ventricularBeat + (this.phase >= 0.5 ? 1 : 0);
-        voltage = ventricularWave(this.phase, interval, patient, this.lastSample / 1000) * effusionGain(patient.tamponade, beat);
+        const wave = this.ectopicBeat || this.nextEctopicBeat
+          ? sinus(this.phase, interval, patient, rr, this.ectopicBeat, this.nextEctopicBeat)
+          : ventricularWave(this.phase, interval, patient, this.lastSample / 1000);
+        voltage = wave * effusionGain(patient.tamponade, beat);
       }
       this.samples[this.write] = voltage;
       this.write = (this.write + 1) % SAMPLES;
@@ -205,7 +238,7 @@ class EcgMonitor {
   }
 }
 root.EcgMonitor = EcgMonitor;
-const API = { calciumQtShift, qtShift, rhythmLabel, monitorRhythmLabel, canReadStSegment, lowPotassiumEffect, effusionGain };
+const API = { calciumQtShift, qtShift, rhythmLabel, monitorRhythmLabel, canReadStSegment, lowPotassiumEffect, effusionGain, hasVentricularEctopy };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 root.LIFE_ECG = API;
 })(globalThis);

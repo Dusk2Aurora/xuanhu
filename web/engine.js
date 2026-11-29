@@ -839,7 +839,9 @@ const ACTIONS = {
         const pressorActivity = Math.max((S.eff.norepi || 0) + timedEpinephrine, pumpEffect(S, 'norepi'), pumpEffect(S, 'dopamine'));
         const amiodarone = Math.max(S.eff.amio || 0, drugActivity(S, 'amiodarone'));
         const drugBonus = (amiodarone > 0.2 ? 0.15 : 0) + (pressorActivity > 0.3 ? 0.1 : 0);
-        const prob = clamp(0.20 + 0.35 * early + drugBonus, 0.05, 0.85);
+        // 持续的缺血性低灌注会降低复律成功率；有效循环支持可减轻这一影响。
+        const perfusionPenalty = 0.20 * ischemicPerfusionStress(S);
+        const prob = clamp(0.20 + 0.35 * early + drugBonus - perfusionPenalty, 0.05, 0.85);
         if (Math.random() < prob) {
           restoreSinusRhythm(S, S.preArrestSv || 55);
           S.log.push(['操作', '电除颤 200 J → 恢复窦性心律', 'good']);
@@ -3737,6 +3739,7 @@ function triggerTerminalPea(S, mechanism) {
 }
 
 function applyArrestPhysiology(S) {
+  S.ventricularEctopy = false;
   if (S.arrestStartedAt == null) {
     S.arrestStartedAt = S.t;
     S.arrestUnderlyingCause = deathUnderlyingCause(S, 'arrest');
@@ -3951,6 +3954,16 @@ function bp(S) {
 const VF_RISK_THRESHOLD = 1.15;
 const VF_RISK_RECOVERY_RATE = Math.LN2 / 15;
 
+// 已进入危重窗的低灌注与急性心肌缺血叠加时，复律只消除本次室颤。
+function ischemicPerfusionStress(S) {
+  if (S.reperfused || !(S.stemi > 0 || S.coronaryIschemia > 0)) return 0;
+  const courses = S.criticalCourses;
+  if (courses?.shock?.deadline == null && courses?.dysoxia?.deadline == null) return 0;
+  const hypoperfusion = clamp((45 - S.map) / 20, 0, 1);
+  const deliveryDeficit = clamp((0.65 - S.do2 / Math.max(120, S.do2Crit)) / 0.35, 0, 1);
+  return Math.max(hypoperfusion, deliveryDeficit) * clamp(Math.max(S.stemi || 0, S.coronaryIschemia || 0) / 0.6, 0, 1);
+}
+
 function evaluateRhythm(S, dtMin) {
   if (hasPulse(S)) {
     let riskPerMinute = ADVANCED.temperatureDevice(S) === 'aorticBypass' ? 0 : 0.1 * Math.max(0, 30 - S.temp);
@@ -3960,12 +3973,14 @@ function evaluateRhythm(S, dtMin) {
     }
     // 持续冠脉闭塞使缺血风险随梗死负荷变化，直到恢复血流。
     if (!S.reperfused && S.stemi > 0.6) riskPerMinute += (S.stemi - 0.6) * 0.32;
+    riskPerMinute += 2.2 * ischemicPerfusionStress(S);
     if (S.tca > 0.45) riskPerMinute += (S.tca - 0.45) * 4;
     if (S.k < 2.6) riskPerMinute += (2.6 - S.k) * 0.275;
     if (S.do2 > 0 && S.do2 < 240) riskPerMinute += (240 - S.do2) / 240 * 0.275;
     // 危险因素缓解后风险减退，持续的危险因素仍可再次诱发室颤。
     const recovery = -Math.expm1(-VF_RISK_RECOVERY_RATE * dtMin);
     S._vfRisk = (S._vfRisk || 0) * (1 - recovery) + riskPerMinute * recovery / VF_RISK_RECOVERY_RATE;
+    S.ventricularEctopy = S.rhythm === 'sinus' && riskPerMinute > 0 && S._vfRisk >= 0.45 * VF_RISK_THRESHOLD;
     if (S._vfRisk > VF_RISK_THRESHOLD) triggerVf(S);
   } else if (S.rhythm === 'vf' || S.rhythm === 'pulseless_vt') {
     const previousRhythm = S.rhythm;
@@ -4247,6 +4262,27 @@ function convulsionSigns(S) {
   return activity > visibleThreshold ? '间断可见肢体抽动' : null;
 }
 
+function bedsideMentalSigns(S) {
+  const signs = [];
+  const movement = convulsionSigns(S);
+  if (movement) signs.push({ name: '抽搐', finding: movement });
+  if (S.gcs >= 3 && S.gcs < 8) {
+    signs.push({ name: '昏迷', finding: '呼唤无应答，无法唤醒' });
+  } else if (S.gcs >= 8 && S.gcs < 15) {
+    // 模拟甲状腺危象与急性热损伤时可在床旁观察到的注意力和定向力变化。
+    const thyroidCrisis = S.thyroidHeatDrive > 0.45;
+    const thermalInjury = S.temp >= 40 && (S.heatstrokeDrive > 0 || S.env?.heat);
+    if (!movement && S.gcs >= 9 && !S.env?.sleep && (thyroidCrisis || thermalInjury)) {
+      signs.push({ name: '谵妄', finding: '可唤起，注意力难以维持，时间或地点定向混乱' });
+    } else if (S.gcs < 12) {
+      signs.push({ name: '意识障碍', finding: '唤醒困难或应答明显异常' });
+    } else {
+      signs.push({ name: '意识减退', finding: '反应迟钝，能应答' });
+    }
+  }
+  return signs;
+}
+
 /* 与床旁读数使用同一精度。跨过监护阈值也需达到最小幅度，避免卡在阈值附近反复复评。 */
 const CONDITION_REVIEW_METRICS = [
   { key: 'hr', label: '心率', unit: '次/分', read: S => S.hr, delta: 15, thresholds: [50, 121], edgeDelta: 3 },
@@ -4271,7 +4307,7 @@ function conditionReviewReading(S, metric) {
 }
 
 function conditionReviewBaseline(S) {
-  const baseline = { rhythm: S.rhythm, convulsions: convulsionSigns(S), delivered: !!S.delivered,
+  const baseline = { rhythm: S.rhythm, ectopy: !!S.ventricularEctopy, convulsions: convulsionSigns(S), delivered: !!S.delivered,
     bleeding: {}, glu: monitoredGlucose(S) };
   for (const [site] of CONDITION_REVIEW_BLEEDING_SITES) baseline.bleeding[site] = S.bleedingSites?.[site] > 0;
   for (const metric of CONDITION_REVIEW_METRICS) baseline[metric.key] = conditionReviewReading(S, metric);
@@ -4282,6 +4318,7 @@ function conditionReviewChange(S, baseline) {
   const previousRhythm = CONDITION_REVIEW_RHYTHMS[baseline.rhythm];
   const currentRhythm = CONDITION_REVIEW_RHYTHMS[S.rhythm];
   if (previousRhythm !== currentRhythm) return `心律 ${previousRhythm ?? '未记录'} → ${currentRhythm ?? '未记录'}`;
+  if (!!S.ventricularEctopy !== !!baseline.ectopy) return S.ventricularEctopy ? '监护出现室性早搏' : '监护未再见室性早搏';
   const convulsions = convulsionSigns(S);
   if (convulsions !== baseline.convulsions) {
     return `抽搐征象 ${baseline.convulsions ?? '未见抽搐'} → ${convulsions ?? '未见抽搐'}`;
@@ -4367,7 +4404,7 @@ function examine(S, type) {
   const exam = EXAMS[type];
   const generator = root.CASEGEN || (typeof module !== 'undefined' && module.exports ? require('./generator.js') : null);
   const report = appendReport(S, { type, kind: 'exam', name: exam.reportName || exam.name,
-    ...DIAGNOSTICS.bedside(S, type, { bp, hasPulse, convulsionSigns, vascularTone: generator?.vascularTone }),
+    ...DIAGNOSTICS.bedside(S, type, { bp, hasPulse, bedsideMentalSigns, vascularTone: generator?.vascularTone }),
     sampledAt: S.t, reportedAt: S.t });
   if (type === 'central_pulse') {
     const present = !!report.values.centralPulse;
@@ -4722,7 +4759,7 @@ const API = {
               advancedDeviceCost: S => S.deviceCost || 0, advancedDischargeBlockers: ADVANCED.dischargeBlockers,
               eegReading: ADVANCED.eegReading, aorticBypassIndicated, aorticBypassReady, aorticPerfusionStable,
               dischargeCheck, signDischarge, glucoseDischargeTarget, glucoseReviewStatus, potassiumTarget, renalDischargeLimits,
-              convulsionSigns, conditionReviewBaseline, conditionReviewChange,
+              convulsionSigns, bedsideMentalSigns, conditionReviewBaseline, conditionReviewChange,
               EXAMS, EXAM_GROUPS, TEST_GROUPS, examine, reports, getReport, knownResults, craniotomyAssessment,
               auscultate, orderTest, pollTests, testValue, chestXrayReports, restoreChestXrayReports,
               computeMap, fmt, endCase, setBleedingRate, restoreBleeding, caseDifficulty, allowsRiskyActions, procedureRisk, procedureRetryBlock, resolveProcedure,

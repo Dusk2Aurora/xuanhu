@@ -1930,46 +1930,71 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
   assert.equal(untreated.criticalCondition?.id, 'shock');
   assert.equal(untreated.criticalCondition?.phase, 'critical');
   const deadline = untreated.criticalCondition.deadline;
-  advance(untreated, deadline - 0.2);
-  const before = E.snapshot(untreated);
-  assert.equal(before.rhythm, 'sinus');
-  assert.ok(before.hr > 100 && before.rr > 0 && before.spo2 >= 94);
-  assert.ok(before.map < 30 && before.do2 < 0.65 * untreated.do2Crit);
-  assert.ok(E.examine(untreated, 'central_pulse').values.centralPulse);
+  assert.ok(untreated.ventricularEctopy && E.hasPulse(untreated));
   advance(untreated, deadline);
-  const collapsed = E.snapshot(untreated);
-  assert.equal(untreated.death, null);
-  assert.equal(collapsed.rhythm, 'pea');
-  assert.ok(collapsed.hr > 0 && collapsed.hr < before.hr);
-  assert.deepEqual([collapsed.map, collapsed.co, collapsed.do2, collapsed.rr, collapsed.spo2], [0, 0, 0, 0, null]);
+  assert.equal(untreated.rhythm, 'vf');
   assert.equal(E.examine(untreated, 'central_pulse').values.centralPulse, 0);
-  assert.equal(untreated.events.filter(event => event.id === 'pea').length, 1);
-  advance(untreated, deadline + 65);
+  assert.equal(untreated.ventricularEctopy, false);
+  advance(untreated, deadline + 145);
   assert.equal(untreated.rhythm, 'asystole');
-  assert.equal(E.snapshot(untreated).hr, 0);
-  assert.equal(untreated.death, null);
-  advance(untreated, deadline + 250);
+  advance(untreated, deadline + 450);
   assert.equal(untreated.death?.reason, '心脏骤停，复苏失败');
-  assert.equal(untreated.death?.underlyingCause, '失血性休克');
 
-  const treated = E.create(spec, patient);
-  assert.ok(E.startAccess(treated, 'io').ok);
-  advance(treated, 21);
-  if (!E.accessState(treated).lines.length) assert.ok(E.startAccess(treated, 'io').ok);
-  advance(treated, 300);
-  assert.equal(treated.criticalCondition?.phase, 'critical');
-  E.ACTIONS.surgery.apply(treated);
-  E.ACTIONS.intubate.apply(treated);
-  E.ACTIONS.pci.apply(treated);
-  assert.ok(treated.surgicalHemostasisAt != null && treated.reperfused && treated.vent);
-  for (const [id, dose, route] of [
-    ['prbc', 4, '输血'], ['norepi', 24, '持续静脉泵入'], ['nacl', 1000],
-    ['pcc4'], ['dextrose50', 12.5],
-  ]) assert.ok(E.orderMedication(treated, id, dose, route).ok, id);
-  advance(treated, 1000);
-  assert.equal(treated.rhythm, 'sinus');
-  assert.equal(treated.arrestStartedAt, null);
-  assert.ok(treated.running && treated.map >= 65 && treated.do2 > 0.65 * treated.do2Crit);
+  // 即使每次室颤都成功电复律，持续出血与心肌缺血仍会耗尽有脉循环。
+  const shockOnly = E.create(spec, patient);
+  const random = Math.random;
+  let conversions = 0;
+  while (shockOnly.running && shockOnly.t < 900) {
+    advance(shockOnly, shockOnly.t + 0.2);
+    if (shockOnly.rhythm !== 'vf') continue;
+    try {
+      Math.random = () => 0;
+      E.ACTIONS.defib.apply(shockOnly);
+    } finally { Math.random = random; }
+    if (E.hasPulse(shockOnly)) conversions++;
+  }
+  assert.ok(conversions >= 2);
+  assert.ok(shockOnly.events.some(event => event.id === 'pea'));
+  assert.equal(shockOnly.death?.underlyingCause, '失血性休克');
+
+  for (const afterVf of [false, true]) {
+    const treated = E.create(spec, patient);
+    assert.ok(E.startAccess(treated, 'io').ok);
+    advance(treated, 21);
+    if (!E.accessState(treated).lines.length) assert.ok(E.startAccess(treated, 'io').ok);
+    advance(treated, 300);
+    assert.equal(treated.criticalCondition?.phase, 'critical');
+    if (afterVf) {
+      while (treated.rhythm !== 'vf' && treated.t < deadline) advance(treated, treated.t + 0.2);
+      assert.equal(treated.rhythm, 'vf');
+      E.ACTIONS.cpr.apply(treated);
+      assert.ok(E.advancedDeviceAction(treated, 'vaEcmo', true).ok);
+    }
+    E.ACTIONS.surgery.apply(treated);
+    E.ACTIONS.intubate.apply(treated);
+    E.ACTIONS.pci.apply(treated);
+    assert.ok(treated.surgicalHemostasisAt != null && treated.reperfused && treated.vent);
+    for (const [id, dose, route] of [
+      ['prbc', 4, '输血'], ['norepi', 24, '持续静脉泵入'], ['nacl', 1000],
+      ['pcc4'], ['dextrose50', 12.5],
+    ]) assert.ok(E.orderMedication(treated, id, dose, route).ok, id);
+    if (afterVf) {
+      try {
+        Math.random = () => 0;
+        E.ACTIONS.defib.apply(treated);
+      } finally { Math.random = random; }
+    }
+    advance(treated, 1000);
+    if (afterVf) {
+      assert.ok(E.advancedDeviceAction(treated, 'vaEcmo', false).ok);
+      advance(treated, 1200);
+    }
+    assert.equal(treated.arrests, afterVf ? 1 : 0);
+    assert.equal(treated.ventricularEctopy, false);
+    assert.equal(treated.rhythm, 'sinus');
+    assert.equal(treated.arrestStartedAt, null);
+    assert.ok(treated.running && treated.map >= 65 && treated.do2 > 0.65 * treated.do2Crit);
+  }
 }
 
 {

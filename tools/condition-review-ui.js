@@ -60,6 +60,75 @@ async function startWaiting(page, selector = '#conditionWait') {
   assert.equal(await page.locator(selector).innerText(), '结束等待');
 }
 
+async function testBedsideMentalSigns(browser) {
+  const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  try {
+    await page.addInitScript(() => {
+      const nativeFrame = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = callback => callback.name === 'loop' ? 0 : nativeFrame(callback);
+    });
+    await page.goto(gameUrl);
+    const states = page.locator('#states');
+    const tag = name => states.getByRole('button', { name, exact: true });
+    const admit = async (id, difficulty = 3, replace = true) => {
+      await page.evaluate(({ id, difficulty, replace }) => {
+        const spec = id === 'exploration' ? id : window.CASEGEN.generate(difficulty, 41, [id]);
+        window.__LIFE_GAME.startCase(spec, replace, difficulty);
+      }, { id, difficulty, replace });
+      const intro = page.locator('#admissionIntro');
+      await intro.click();
+      await intro.waitFor({ state: 'detached' });
+    };
+    const change = values => page.evaluate(values => {
+      const { S, beds, switchBed } = window.__LIFE_GAME;
+      Object.assign(S, values);
+      switchBed(beds.find(bed => bed.S !== S).S);
+      switchBed(S);
+    }, values);
+
+    await admit('exploration');
+    for (const difficulty of [3, 6, 7]) {
+      await admit('seizure', difficulty, difficulty !== 3);
+      assert.match(await tag('抽搐').getAttribute('title'), /持续肢体抽搐/);
+      await change({ seizure: 0.12, gcs: 7 });
+      assert.equal(await tag('抽搐').count(), 0);
+      assert.equal(await tag('昏迷').count(), 1);
+      await change({ gcs: 8 });
+      assert.match(await states.innerText(), /意识障碍/);
+      assert.equal(await tag('昏迷').count(), 0);
+      assert.equal(await tag('谵妄').count(), 0);
+      await change({ gcs: 15 });
+      assert.doesNotMatch(await states.innerText(), /意识障碍|意识减退/);
+
+      await admit(difficulty === 7 ? 'thyroid' : 'heatstroke', difficulty);
+      if (difficulty === 7) {
+        assert.equal(await tag('谵妄').count(), 0);
+        await change({ gcs: 12 });
+      }
+      assert.equal(await tag('谵妄').count(), 1);
+    }
+    await page.reload();
+    await enterWard(page);
+    await tag('谵妄').click();
+    assert.match(await page.locator('#detail').innerText(), /注意力难以维持.*定向混乱/);
+    await page.locator('#detailX').click();
+    await change({ thyroidHeatDrive: 0 });
+    assert.equal(await tag('谵妄').count(), 0);
+
+    await admit('exploration');
+    assert.doesNotMatch(await states.innerText(), /抽搐|昏迷|谵妄|意识障碍|意识减退/);
+    await change({ temp: 41, env: { heat: 1 }, gcs: 12 });
+    assert.equal(await tag('谵妄').count(), 1);
+    await change({ temp: 37, env: {}, gcs: 15 });
+    assert.equal(await tag('谵妄').count(), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+}
+
 async function assertReviewFinished(page, reason, { bed = 0, glucoseOnly = false, toastOnly = glucoseOnly } = {}) {
   const stopped = await state(page);
   assert.equal(stopped.speedLabel, '32×');
@@ -269,13 +338,21 @@ async function testConditionReview(browser) {
     });
     await page.locator('#pause').click();
     const states = page.locator('#states');
-    assert.doesNotMatch(await states.innerText(), /GCS|意识障碍/);
+    assert.match(await states.innerText(), /意识障碍/);
+    assert.doesNotMatch(await states.innerText(), /GCS|谵妄/);
+    assert.match(await page.locator('[data-v="gcs"]').innerText(), /首测\D*15/);
     await openNeuroExam(page);
-    assert.match(await states.innerText(), /意识障碍.*上次查体 GCS 9/);
+    assert.match(await states.innerText(), /意识障碍/);
+    assert.match(await page.locator('[data-v="gcs"]').innerText(), /上次\D*9/);
     await page.locator('#detailX').click();
-    await page.evaluate(() => { window.__LIFE_GAME.S.gcs = 15; });
-    await page.locator('#sheetList').getByText('意识与抽搐评估', { exact: true }).click();
+    await page.evaluate(() => {
+      const { S, beds, switchBed } = window.__LIFE_GAME;
+      S.gcs = 15;
+      switchBed(beds[1].S);
+      switchBed(S);
+    });
     assert.doesNotMatch(await states.innerText(), /GCS|意识障碍/);
+    assert.match(await page.locator('[data-v="gcs"]').innerText(), /上次\D*9/);
   });
 
   await withWard(browser, async page => {
@@ -577,6 +654,7 @@ async function testBackgroundDeaths(browser) {
 async function main() {
   const browser = await launchBrowser();
   try {
+    await testBedsideMentalSigns(browser);
     await testPause(browser);
     await testGlucoseReview(browser);
     await testConditionReview(browser);

@@ -434,13 +434,14 @@ function renderStates() {
   const s = E.snapshot(S);
   const ed = isEDIntake(S);
   const out = [];
-  if (s.rhythm !== 'sinus') out.push(ed ? LIFE_ECG.monitorRhythmLabel(S) : LIFE_ECG.rhythmLabel(S));
-  const gcsSource = ed ? edReading(S, E.knownResults(S), 'gcs') : null;
-  const gcs = ed ? gcsSource?.value : s.gcs;
-  const severity = consciousnessStatus(gcs);
-  const source = gcsSource ? (gcsSource.reportId ? '上次查体 ' : '首测 ') : '';
-  const consciousness = severity ? `${severity === 'crit' ? '意识障碍' : '意识减退'}（${source}GCS ${gcs}）` : '';
-  if (consciousness) out.push(consciousness);
+  if (s.rhythm !== 'sinus' || LIFE_ECG.hasVentricularEctopy(S)) {
+    out.push(ed ? LIFE_ECG.monitorRhythmLabel(S) : LIFE_ECG.rhythmLabel(S));
+  }
+  const bedsideSigns = E.bedsideMentalSigns(S).map(sign => ({
+    ...sign, label: !ed && (sign.name === '意识障碍' || sign.name === '意识减退')
+      ? `${sign.name}（GCS ${s.gcs}）` : sign.name,
+  }));
+  out.push(...bedsideSigns.map(sign => sign.label));
   if (!ed) {
     if (s.k > 5.5) out.push('高血钾');
     if (s.k < 3.5) out.push('低血钾');
@@ -457,8 +458,6 @@ function renderStates() {
   if (s.spo2 != null && s.spo2 < 92) out.push('低氧血症');
   if (s.sys < 90) out.push('低血压');
   if (ed) {
-    const convulsions = E.convulsionSigns(S);
-    if (convulsions) out.push(convulsions);
     if (S.bleedingSites?.trauma > 0) out.push('可见活动性外出血');
   } else {
     const tempLabel = temperatureLabel(S.temp);
@@ -497,7 +496,7 @@ function renderStates() {
   if (env.cooling) out.push('物理降温中');
   if (env.warming) out.push('被动保暖中');
   if (!out.length && !bedEmergencyMessage(S)) out.push(ed ? '床旁监护中' : '生命体征平稳');
-  const states = $('#states'), labels = out.join('|');
+  const states = $('#states'), labels = JSON.stringify([out, bedsideSigns]);
   if (states.dataset.labels === labels) return;
   states.dataset.labels = labels;
   states.innerHTML = out.map((t, i) =>
@@ -505,14 +504,13 @@ function renderStates() {
   /* 点状态标签 → 术语卡 */
   document.querySelectorAll('#states .spill').forEach(el => {
     el.style.cursor = 'pointer';
+    const sign = bedsideSigns.find(item => item.label === el.dataset.state);
+    if (sign) el.title = sign.finding;
     el.addEventListener('click', () => {
       const name = el.dataset.state;
-      if (name === consciousness) {
-        $('#vitals [data-v="gcs"]').click();
-        return;
-      }
-      const card = window.GLOSSARY && window.GLOSSARY.renderCard(name);
-      if (card) openDetail(card.title, card.sub, card.kv, '');
+      const card = window.GLOSSARY && window.GLOSSARY.renderCard(sign?.name ?? name);
+      if (sign) openDetail(name, '床旁观察', [['当前所见', sign.finding], ...(card?.kv.slice(1) ?? [])], '');
+      else if (card) openDetail(card.title, card.sub, card.kv, '');
       else if (window.GLOSSARY) openGlossary(name);
       else toast(name);
     });
@@ -3034,13 +3032,14 @@ function edAttentionReason(st) {
 
 function edReviewReadings(patient) {
   const { hr, rr, sys, spo2, rhythm } = E.snapshot(patient);
-  return { hr, rr, sys, spo2, rhythm, convulsions: E.convulsionSigns(patient),
+  return { hr, rr, sys, spo2, rhythm, ectopy: LIFE_ECG.hasVentricularEctopy(patient), convulsions: E.convulsionSigns(patient),
     externalBleeding: patient.bleedingSites?.trauma > 0 };
 }
 
 function edReviewChange(patient, start) {
   const current = edReviewReadings(patient);
   if (current.rhythm !== start.rhythm) return '监护心律变化，请复评';
+  if (current.ectopy !== !!start.ectopy) return current.ectopy ? '监护出现室性早搏' : '监护未再见室性早搏';
   if (current.convulsions !== start.convulsions) return current.convulsions ?? '未再见抽搐';
   if (current.externalBleeding !== start.externalBleeding) return current.externalBleeding ? '可见活动性外出血' : '未再见活动性外出血';
   for (const [field, label, unit, delta] of [
@@ -4098,7 +4097,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.60.10';
+const APP_VERSION = '1.60.11';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -5182,7 +5181,8 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
-{ v: '1.60.10', notes: ['新增泮托拉唑静滴与口服，抑酸治疗可辅助控制上消化道失血。修正药物联用与过量引发的抽搐。', '首诊床位预警显示可见异常或具体复评项目，N6 及以上报告页取消额外的血钾危急值提示。持续严重低灌注、低氧或氧输送不足可进展为无脉电活动，保留复苏窗口。'] },
+  { v: '1.60.11', notes: ['各模式床旁指征直接显示可观察的意识和行为变化。低灌注叠加急性心肌缺血时可出现室性早搏、室颤与复律后再发，及时纠因和维持灌注可使心律稳定。'] },
+  { v: '1.60.10', notes: ['新增泮托拉唑静滴与口服，抑酸治疗可辅助控制上消化道失血。修正药物联用与过量引发的抽搐。', '首诊床位预警显示可见异常或具体复评项目，N6 及以上报告页取消额外的血钾危急值提示。持续严重低灌注、低氧或氧输送不足可进展为无脉电活动，保留复苏窗口。'] },
   { v: '1.60.9', notes: ['N7 专科与罕见病例可合并一至两种伴病。部分高危表现限制伴病数量，无脉室速保留单病抢救。既有床位与会诊码按原版本重建。'] },
   { v: '1.60.8', notes: ['进行中的普通血液透析可在操作菜单提前终止。确认后按实际停机时间结束净化与超滤，本次开机费保留。'] },
   { v: '1.60.7', notes: ['菜单新增分项「出院规范」。停透后区分首个观察窗内的小幅肌酐回升与后续恶化。', '胰岛素储备不足时，感染与低灌注可驱动继发产酮。床旁血酮复查、酸碱变化和结算诊断使用相应的血酮负荷。'] },

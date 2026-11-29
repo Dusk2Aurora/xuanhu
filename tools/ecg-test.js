@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
-require('../prototype/ecg');
+const { monitorRhythmLabel } = require('../prototype/ecg');
+const E = require('../prototype/engine');
 
 function trace(hr, frameMs, extra = {}) {
   const patient = { rhythm: 'sinus', hr, k: 4, ...extra };
@@ -21,6 +22,43 @@ for (const hr of [42, 60, 120, 180]) {
     const audible = beats.filter(t => t > 2000).length;
     assert.ok(Math.abs(rPeaks.length - audible) <= 1, 'Visible QRS count must match audible beats');
   }
+}
+
+{
+  const { beats, strip } = trace(60, 4, { ventricularEctopy: true });
+  const visibleBeats = beats.filter(t => t > 2000);
+  const intervals = visibleBeats.slice(1).map((at, i) => at - visibleBeats[i]);
+  const premature = intervals.findIndex(interval => interval < 800);
+  assert.ok(premature >= 0, 'PVC shortens its coupling interval');
+  assert.ok(intervals[premature + 1] > 1200, 'PVC is followed by a compensatory pause');
+  assert.ok(Math.abs(intervals[premature] + intervals[premature + 1] - 2000) <= 8, 'The pause is fully compensatory');
+
+  const peaks = strip.flatMap((v, i) => v > 0.65 && v > strip[i - 1] && v >= strip[i + 1] ? [i] : []);
+  assert.equal(peaks.length, visibleBeats.length, 'The PVC produces a visible QRS and a tone');
+  const [sinusPeak, pvcPeak] = peaks.slice(premature, premature + 2);
+  assert.ok(Math.abs(2000 + pvcPeak * 4 - visibleBeats[premature + 1]) <= 8);
+  const width = i => strip.slice(i - 12, i + 12).filter(v => v > 0.5).length;
+  assert.ok(width(pvcPeak) > 2 * width(sinusPeak), 'PVC has a wider QRS than sinus beats');
+  assert.ok(strip[pvcPeak - 40] < 0.04 && strip[sinusPeak - 40] > 0.1, 'No sinus P wave precedes the PVC');
+
+  const patient = E.create({ id: 'ectopy-report-test', init: {} });
+  Object.assign(patient, { rhythm: 'sinus', hr: 60, ventricularEctopy: true });
+  const monitorLabel = monitorRhythmLabel(patient);
+  assert.match(monitorLabel, /室性早搏/);
+  const ready = E.orderTest(patient, 'ecg');
+  patient.ventricularEctopy = false;
+  patient.t = ready;
+  E.pollTests(patient);
+  const [report] = E.reports(patient, 'ecg');
+  assert.equal(report.values.ventricularEctopy, 1);
+  assert.deepEqual(report.rows[0], { label: '心律', value: monitorLabel, flag: '异常' });
+  assert.match(report.rows.find(row => row.label === '早搏形态').value, /提前.*宽大 QRS.*完全代偿间歇/);
+
+  patient.t = E.orderTest(patient, 'ecg');
+  E.pollTests(patient);
+  const repeat = E.reports(patient, 'ecg').at(-1);
+  assert.equal(repeat.values.ventricularEctopy, 0);
+  assert.equal(repeat.rows[0].value, monitorRhythmLabel(patient));
 }
 
 const normal = trace(60, 4).strip;
@@ -85,4 +123,4 @@ const atrialPeaks = block.strip.map((v, i) => ({ v, i })).filter(({ v, i }) => v
   v >= block.strip[i - 1] && v > block.strip[i + 1] && block.beats.every(at => Math.abs(at - (2000 + i * 4)) > 440));
 assert.ok(atrialPeaks.length >= 2, 'Complete heart block shows P waves independently of QRS');
 
-console.log('ECG morphology, RR regularity, QRS tones, electrolyte changes, and arrest rhythms passed');
+console.log('ECG morphology, RR regularity, QRS tones, premature ventricular beats, electrolyte changes, and arrest rhythms passed');

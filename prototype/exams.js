@@ -50,7 +50,7 @@ const TESTS = {
   glucose: { group: 'urgent', name: '指尖血糖', min: 1, cost: 10, fields: ['glu'], desc: '快速筛查血糖异常，可复测变化。' },
   ketones: { group: 'urgent', name: '床旁血酮', min: 3, cost: 30, fields: ['ketoneBurden'], desc: '记录模拟的定性血酮结果，结合血糖、血气与渗透压鉴别。' },
   ecg: { group: 'urgent', reportKind: 'ecg', name: '12 导联心电图', min: 5, cost: 40,
-    fields: ['ischemicStDepression', 'acuteStElevation', 'inferiorStElevation'], desc: '记录节律、传导、QT 间期和 ST–T 改变。' },
+    fields: ['ischemicStDepression', 'acuteStElevation', 'inferiorStElevation', 'ventricularEctopy'], desc: '记录节律、传导、QT 间期和 ST–T 改变。' },
   right_ecg: { group: 'urgent', reportKind: 'ecg', name: '右胸导联心电图', min: 3, cost: 40,
     fields: ['rightV4StElevation'], desc: '加做 V3R、V4R，评估右室受累。' },
   poct_abg: { group: 'urgent', name: '床旁快速血气', min: 2, cost: 350, fields: ABG_FIELDS, desc: '用床旁设备快速取得动脉血气，评估氧合、通气和酸碱状态。' },
@@ -111,10 +111,10 @@ function bedside(S, type, E) {
   switch (type) {
     case 'neuro': {
       values.gcs = S.gcs;
-      const movement = E.convulsionSigns(S);
-      const response = S.gcs === 15 ? '清醒，可交流' : S.gcs >= 13 ? '反应较慢，能应答'
-        : S.gcs >= 9 ? '唤醒困难或答非所问' : '意识明显受损';
-      rows = [row('意识反应', response, S.gcs < 15 && '异常'), row('GCS', S.gcs + ' 分'),
+      const signs = E.bedsideMentalSigns(S);
+      const movement = signs.find(sign => sign.name === '抽搐')?.finding;
+      const mental = signs.find(sign => sign.name !== '抽搐');
+      rows = [row('意识反应', mental?.finding ?? '清醒，可交流', mental && '异常'), row('GCS', S.gcs + ' 分'),
         row('肢体活动', movement || '检查时未见抽搐', movement && '异常')];
       if (E.hasPulse(S) && !movement) {
         if (S.ca <= 0.90) rows.push(abnormal('神经肌肉', '可见间歇性手足痉挛'));
@@ -304,11 +304,12 @@ function labRows(type, sample, fields = TESTS[type].fields) {
   return rows;
 }
 
-const { canReadStSegment } = ECG;
+const { canReadStSegment, hasVentricularEctopy } = ECG;
 
 function ecgSample(S, type, sample) {
   Object.assign(sample, {
     longQt: !!S.traits?.some(t => t.id === 'long_qt'), atrialRate: S.atrialRate, paced: S.rhythm === 'complete_block' && !!S.paced,
+    ventricularEctopy: Number(hasVentricularEctopy(S)),
     stemi: S.stemi || 0, qrsWide: S.qrsWide || 0, tca: S.tca || 0, digoxin: S.digoxinLoad || 0, tamponade: S.tamponade || 0,
   });
   if (canReadStSegment(sample)) {
@@ -331,9 +332,12 @@ function ecgRows(sample, type) {
     return [sample.rightV4StElevation ? abnormal('V3R、V4R', 'ST 段抬高，以 V4R 最明显') :
       row('V3R、V4R', '未见明显 ST 段抬高')];
   }
-  const rows = [row('心律', sample.rhythm ? ECG.rhythmLabel(sample) : '未记录', sample.rhythm && sample.rhythm !== 'sinus' && '异常')];
+  const ventricularEctopy = hasVentricularEctopy(sample);
+  const rows = [row('心律', sample.rhythm ? ECG.rhythmLabel(sample) : '未记录',
+    sample.rhythm && (sample.rhythm !== 'sinus' || ventricularEctopy) && '异常')];
   if (!sample.hr || sample.rhythm === 'vf' || sample.rhythm === 'asystole') return rows;
   rows.push(row(sample.rhythm === 'sinus' ? '心率' : '心室率', sample.hr + ' 次/分'));
+  if (ventricularEctopy) rows.push(abnormal('早搏形态', '提前出现宽大 QRS 波群，随后可见完全代偿间歇'));
   if (ECG.effusionGain(sample.tamponade, 0) < 0.70) {
     const alternating = ECG.effusionGain(sample.tamponade, 0) - ECG.effusionGain(sample.tamponade, 1) >= 0.08;
     rows.push(abnormal('波幅', alternating ? 'QRS 波幅低，可见逐搏电交替' : 'QRS 波幅减低'));
@@ -373,9 +377,9 @@ function ecgRows(sample, type) {
     if (ECG.lowPotassiumEffect(sample.k) >= 0.4) waves.push('T 波低平，T 波后可见突出的 U 波，伴 ST 段压低');
     if (sample.digoxin >= 0.35) waves.push('ST 段呈下斜、下凹样改变');
     if (sample.tca >= 0.4) waves.push('aVR 导联可见突出的终末 R 波');
-    rows.push(row('QRS 波群', wide >= 0.3 ? '增宽' : '无明显增宽', wide >= 0.3 && '异常'));
+    rows.push(row(ventricularEctopy ? '窦性 QRS 波群' : 'QRS 波群', wide >= 0.3 ? '增宽' : '无明显增宽', wide >= 0.3 && '异常'));
     if (waves.length) rows.push(abnormal('波形所见', waves.join('；')));
-    else if (!qtFinding) rows.push(row('波形所见', '未见上述波形异常'));
+    else if (!qtFinding && !ventricularEctopy) rows.push(row('波形所见', '未见上述波形异常'));
   }
   if (qtFinding) rows.push(abnormal('QT 间期', qtFinding));
   return rows;

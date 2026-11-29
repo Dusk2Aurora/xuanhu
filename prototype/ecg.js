@@ -13,6 +13,11 @@ function calciumQtShift(calcium) {
   return 0.12 * unit((1.10 - calcium) / 0.45) - 0.08 * unit((calcium - 1.35) / 0.55);
 }
 
+function qtShift(calcium, longQt) {
+  // Baseline delay for the simulated trait, in seconds at 60 bpm.
+  return calciumQtShift(calcium) + (longQt ? 0.07 : 0);
+}
+
 function bump(t, centre, width) {
   const z = (t - centre) / width;
   return Math.abs(z) > 4 ? 0 : Math.exp(-0.5 * z * z);
@@ -28,7 +33,7 @@ function sinus(phase, rr, patient) {
   const pr = Math.min(0.16 + 0.045 * highK, 0.38 * rr);
   const rateScale = Math.sqrt(rr);
   const normalTCentre = Math.min(0.28 * rateScale, 0.52 * rr);
-  const tCentre = Math.min(normalTCentre + calciumQtShift(patient.ca) * rateScale, 0.62 * rr);
+  const tCentre = Math.min(normalTCentre + qtShift(patient.ca, patient.traits?.some(t => t.id === 'long_qt')) * rateScale, 0.62 * rr);
   const p = 0.14 * (1 - highK) * bump(untilR, -pr, Math.min(0.023, rr * 0.055));
   const q = -0.13 * bump(nearR, -0.021 * qrs, 0.006 * qrs);
   const r = (1 - 0.20 * wide) * bump(nearR, 0, 0.011 * qrs);
@@ -123,7 +128,7 @@ class EcgMonitor {
   }
 }
 root.EcgMonitor = EcgMonitor;
-const API = { calciumQtShift };
+const API = { calciumQtShift, qtShift };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 root.LIFE_ECG = API;
 })(globalThis);

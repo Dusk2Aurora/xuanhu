@@ -278,8 +278,8 @@ function ecgRows(sample) {
   if (sample.rhythm !== 'sinus') return rows;
   rows.push(row('心率', sample.hr + ' 次/分'));
   if (sample.digoxin >= 0.35) rows.push(abnormal('房室传导', '房室传导延迟，伴间发室性早搏'));
-  const qtShift = ECG.calciumQtShift(sample.ca);
-  const qtFinding = qtShift >= 0.03 ? '延长，以 ST 段延长为主' : qtShift <= -0.03 ? '缩短，以 ST 段缩短为主' : null;
+  const qtShift = ECG.qtShift(sample.ca, sample.longQt);
+  const qtFinding = qtShift >= 0.03 ? (sample.longQt ? '延长' : '延长，以 ST 段延长为主') : qtShift <= -0.03 ? '缩短，以 ST 段缩短为主' : null;
   if (Number.isFinite(sample.qrsWide) && Number.isFinite(sample.stemi) && Number.isFinite(sample.tca)) {
     const wide = Math.max(sample.qrsWide, sample.tca, (sample.k - 6.2) / 2.6);
     const waves = [];

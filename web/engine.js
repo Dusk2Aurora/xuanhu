@@ -581,6 +581,7 @@ const ACTIONS = {
     name: '急诊 PCI（冠脉再通）', cost: 2600,
     desc: '急性 ST 段抬高心梗的确定性治疗：开通罪犯血管、挽救濒死心肌。时间就是心肌。',
     apply: (S) => {
+      if (S.reperfused) { S.log.push(['操作', '冠脉已再通，继续术后观察', 'info']); return; }
       if ((S.stemi || 0) > 0.1) {
         if (!resolveProcedure(S, 'pci', ACTIONS.pci.name, ACTIONS.pci.cost, 0.07).ok) return;
         S.stemi = Math.max(0, (S.stemi || 0) * 0.15);
@@ -631,14 +632,10 @@ const ACTIONS = {
   },
   hemoperfusion: {
     name: '血液灌流', cost: 900,
-    desc: '活性炭吸附，用于三环类、百草枯等可吸附毒物；对酒精、电解质无效。',
+    desc: '通过吸附柱清除特定毒物。三环类抗抑郁药中毒不推荐血液灌流。',
     apply: (S) => {
-      if ((S.tca || 0) > 0.05) {
-        S.tca = Math.max(0, (S.tca || 0) - 0.35);
-        S.log.push(['操作', '血液灌流 → 血中毒物浓度下降', 'good']);
-      } else {
-        deductActionScore(S, 3, '血液灌流 → 无适应证（该毒物不可吸附）');
-      }
+      const reason = S.tca > 0 ? '三环类抗抑郁药中毒不推荐体外清除' : '当前无血液灌流指征';
+      deductActionScore(S, 3, '血液灌流未启动：' + reason);
     },
   },
 
@@ -1290,22 +1287,24 @@ function venousOxygenContent(S, capillaryContent, capacity, flow = S.co) {
   /* CaO₂ = (1−f)·CcO₂ + f·CvO₂，且 Fick 给出 CaO₂−CvO₂ = VO₂/CO。 */
   const extraction = S.vo2 / (flow * (1 - S.shunt));
   return clamp(capillaryContent - extraction,
-    oxygenContent(MIN_VENOUS_PO2, capacity), oxygenContent(MAX_VENOUS_PO2, capacity));
+    Math.min(capillaryContent, oxygenContent(MIN_VENOUS_PO2, capacity)), oxygenContent(MAX_VENOUS_PO2, capacity));
 }
 
 function arterialOxygenPressure(shunt, capillaryPressure, capillaryContent, venousContent, capacity) {
   if (shunt <= 0) return capillaryPressure;
   const arterialContent = lerp(capillaryContent, venousContent, shunt);
-  return oxygenPressure(arterialContent, capacity, Math.max(capillaryPressure, MAX_VENOUS_PO2));
+  return oxygenPressure(arterialContent, capacity, capillaryPressure);
 }
 
 function updateOxygenation(S, initialVenousSaturation = null) {
   const capacity = oxygenCapacity(S);
   const capillaryPressure = S.endCapillaryPo2;
   const capillaryContent = oxygenContent(capillaryPressure, capacity);
-  const venousContent = initialVenousSaturation == null
-    ? venousOxygenContent(S, capillaryContent, capacity)
-    : oxygenContent(inverseHill(clamp(initialVenousSaturation, 0.15, 0.85)), capacity);
+  // 首帧或旧档中的静脉饱和度若高于肺毛细血管末端，按当前氧耗和血流重算。
+  const savedSaturation = Number.isFinite(initialVenousSaturation) ? clamp(initialVenousSaturation, 0.15, 0.85) : null;
+  const venousContent = savedSaturation != null && savedSaturation <= hill(capillaryPressure)
+    ? oxygenContent(inverseHill(savedSaturation), capacity)
+    : venousOxygenContent(S, capillaryContent, capacity);
   S.svo2 = hill(oxygenPressure(venousContent, capacity, MAX_VENOUS_PO2));
   S.pao2 = arterialOxygenPressure(S.shunt, capillaryPressure, capillaryContent, venousContent, capacity);
   const fraction = ADVANCED.hasEcmo(S) ? ecmoGasExchangeFraction(S) : 0;
@@ -1671,6 +1670,32 @@ function pumpActivity(pump, route, time) {
   return pump.activity * Math.exp(decay) + (pump.rate / route.d) * -Math.expm1(decay);
 }
 
+function hasInteractionExposure(S, name) {
+  if (S.pk?.some(order => order.n === name && order.t <= S.t &&
+      (!order.infusionMinutes || infusionDeliveredMinutes(order) > 0) && S.t < drugCourseEndsAt(order))) return true;
+  return Object.entries(S.pumps || {}).some(([id, pump]) => {
+    const drug = root.SUBSTANCES.byId(id);
+    if (drug?.n !== name) return false;
+    const route = drug.routes.find(item => item.pumpHalfLife);
+    return route && (pump.rate > 0 || pumpActivity(pump, route, S.t) > 0.02);
+  });
+}
+
+// 在开单时提示共同暴露。实际相互作用由 tick 根据浓度计算。
+function logInteractionWarnings(S, name) {
+  const catalog = root.SUBSTANCES;
+  for (const interaction of catalog.INTERACTIONS) {
+    const { a, b, note } = interaction;
+    if (name !== a && name !== b) continue;
+    const key = [a, b].sort().join('|');
+    if (S._ix?.[key]) continue;
+    const other = name === a ? b : a;
+    if (!hasInteractionExposure(S, other)) continue;
+    (S._ix ||= {})[key] = 1;
+    S.log.push([fmt(S.t), '相互作用：' + a + ' + ' + b + ' —— ' + note, 'warn']);
+  }
+}
+
 function pumpEffectScale(activity) {
   return 4 / (3 / activity + 1);
 }
@@ -1766,7 +1791,7 @@ function coagulation(S) {
     if (order.id !== 'alteplase' && !(heparin > 0 && order.id === 'aspirin')) continue;
     const elapsed = (S.t - order.t) / 60;
     const lag = Math.max(0, order.onset || 0) * 0.35;
-    if (elapsed < lag || S.t > timedSupportEndsAt(order)) continue;
+    if (elapsed < lag || S.t > drugCourseEndsAt(order)) continue;
     if (order.id === 'alteplase' && order.infusionMinutes) {
       const activity = infusionResponse(order, S.t);
       thrombolysis += (order.eff?.coag ?? 0) * pumpEffectScale(order.scale * activity);
@@ -1827,11 +1852,11 @@ function activeCirculationSupport(S) {
   const running = Object.keys(S.pumps || {}).filter(id => CIRCULATORY_PUMPS.has(id) && pumpRate(S, id) > 0);
   // 旧版泵入医嘱仍走原有 PK 时程，维持和衰减直到该条 PK 记录移除。
   const timed = (S.pk || []).filter(p => p.scale > 0 && isTimedCirculatorySupport(p) &&
-    (!p.infusionMinutes || infusionDeliveredMinutes(p) > 0) && S.t + 1e-7 < timedSupportEndsAt(p));
+    (!p.infusionMinutes || infusionDeliveredMinutes(p) > 0) && S.t + 1e-7 < drugCourseEndsAt(p));
   return { running, timed };
 }
 
-function timedSupportEndsAt(order) {
+function drugCourseEndsAt(order) {
   return order.t + (order.dur * 1.8 + (order.infusionMinutes ? infusionDeliveredMinutes(order) : 0)) * 60;
 }
 
@@ -1995,6 +2020,7 @@ function changePump(S, sub, route, rate, pause = false) {
   const details = segment?.pumpSeconds > 0
     ? ` · 上段已泵入 ${Math.round(segment.pumpDose * 1000) / 1000} ${segment.pumpDoseUnit || sub.unit}，药费 ¥${r2(segment.cost).toFixed(2)}` : '';
   S.log.push([fmt(S.t), pumpOrder(sub.n, action, recordedRate, unit) + details, 'good', S.t, null, true]);
+  if (rate > 0) logInteractionWarnings(S, sub.n);
   return recordedRate;
 }
 
@@ -2074,6 +2100,7 @@ function logInfusionStart(S, order) {
 }
 
 function give(S, drugId, dose, route, bill = true) {
+  if (dose != null && !(Number.isFinite(dose) && dose > 0)) return null;
   const SUB = root.SUBSTANCES;
   if (SUB) {
     const s = SUB.byId(drugId);
@@ -2086,7 +2113,7 @@ function give(S, drugId, dose, route, bill = true) {
         if (!(Number.isFinite(rate) && rate > 0) || rate > (pumpRoute.maxDose ?? Infinity)) return null;
         return changePump(S, s, pumpRoute, rate);
       }
-      if (!selectedRoute && s.routes?.some(rt => rt.pumpHalfLife || rt.infusionMinutes || rt.infusionMinutesPerUnit)) return null;
+      if (!selectedRoute && route && route !== s.route) return null;
       const timedRoute = selectedRoute?.infusionMinutes || selectedRoute?.infusionMinutesPerUnit;
       const d = dose ?? (selectedRoute?.d ?? s.dose);
       if (s.id === 'ketamine' && (!selectedRoute || !(Number.isFinite(d) && d > 0))) return null;
@@ -2100,9 +2127,10 @@ function give(S, drugId, dose, route, bill = true) {
       const du = selectedRoute?.du ?? s.dur;
       // 静滴按该途径的默认总量换算强度；旧胰岛素有限泵入沿用 10 U 标尺。
       const refDose = s.id === 'insulin' && infusionMinutes ? s.dose : (selectedRoute?.d ?? s.dose);
-      const perKg = /\/kg/.test(s.unit || '');
-      const wScale = perKg && s.id !== 'ketamine' ? (S.weight || 70) / 70 : 1;
-      const scale = (d / (refDose || 1)) * wScale;
+      // 凝血因子补充和 MTX 裂解先接收总量，再由救援模型按体重换算浓度。
+      const totalAmountScale = s.eff.warfarinFactors || s.eff.mtxCleavage
+        ? dosingWeight(S.patient) / REFERENCE_DOSING_WEIGHT : 1;
+      const scale = d / (refDose || 1) * totalAmountScale;
       const pkMul = root.TRAITS?.pkDurationMultiplier?.(S, s.id) || S.pkScale || 1;
       S.pk = S.pk || [];
       S.given = S.given || [];
@@ -2123,26 +2151,7 @@ function give(S, drugId, dose, route, bill = true) {
       /* 性激素类药物：给药后进入体内激素库（12 h 半衰期），由 tick 里的激素段合并到 S.estrogen/testosterone */
       if (s.eff && s.eff.estrogen) S.estrogenExo = clamp((S.estrogenExo || 0) + s.eff.estrogen * scale, -1, 1.6);
       if (s.eff && s.eff.testosterone) S.testosteroneExo = clamp((S.testosteroneExo || 0) + s.eff.testosterone * scale, -1, 1.6);
-      /* 药物相互作用：这里只记日志。
-         效应改由每拍的 PK 浓度驱动（见 tick 内 interactions 段）——
-         一次性注入会让"两种药都代谢完了、副作用还在"，与真实时程不符。 */
-      try {
-        const TBL = SUB.INTERACTIONS || [];
-        const prev = (S.given || []).slice(0, -1).map(x => x && x.n).filter(Boolean);
-        for (const it of TBL) {
-          if (!(it.a === s.n && prev.includes(it.b)) && !(it.b === s.n && prev.includes(it.a))) continue;
-          /* 只有另一种药此刻仍在体内（未过 1.8 个疗程）才算真正的相互作用 */
-          const other = it.a === s.n ? it.b : it.a;
-          const alive = (S.pk || []).some(pp => pp.n === other &&
-            (S.t - pp.t) / 60 < (pp.infusionMinutes || 0) + pp.dur * 1.8);
-          if (!alive) continue;
-          S._ix = S._ix || {};
-          const key = [it.a, it.b].sort().join('|');
-          if (S._ix[key]) continue;
-          S._ix[key] = 1;
-          S.log.push([fmt(S.t), '相互作用：' + it.a + ' + ' + it.b + ' —— ' + it.note, 'warn']);
-        }
-      } catch (err) {}
+      logInteractionWarnings(S, s.n);
       /* —— 特殊机制 —— */
       if (s.cls === '阿片') { S.lastOpioidAt = S.t; S.addict = clamp((S.addict || 0) + d / 60, 0, 1); }
       if (s.id === 'paracetamol' || s.id === 'acetaminophen') S.tox.apap += d;
@@ -2183,7 +2192,7 @@ function give(S, drugId, dose, route, bill = true) {
   const d = (dose == null ? D.defaultDose : dose);
   const timedRoute = Object.hasOwn(LEGACY_INFUSIONS, drugId) ? LEGACY_INFUSIONS[drugId] : null;
   const selectedRoute = route || D.routes[0];
-  if (timedRoute && !D.routes.includes(selectedRoute)) return null;
+  if (!D.routes.includes(selectedRoute)) return null;
   const scheduled = timedRoute?.r === selectedRoute || (drugId === 'insulin' && selectedRoute === '泵入');
   if ((scheduled || drugId === 'norepi' || drugId === 'bicarb') && !(Number.isFinite(d) && d > 0)) return null;
   const infusionMinutes = scheduled ? timedRoute.infusionMinutes ?? d * timedRoute.infusionMinutesPerUnit : undefined;
@@ -2420,7 +2429,7 @@ function lactateReadings(S) {
 }
 
 function tick(S, dtSec) {
-  if (!S.running) return S;
+  if (!S.running || !Number.isFinite(dtSec) || dtSec <= 0) return S;
   const endsAt = S.vascularAccess?.attempt?.endsAt;
   if (!Number.isFinite(endsAt) || endsAt > S.t + dtSec + 1e-7) return advancePhysiology(S, dtSec);
   const beforeAccess = clamp(endsAt - S.t, 0, dtSec);
@@ -2436,7 +2445,7 @@ function advancePhysiology(S, dtSec) {
   if (temperatureDevice === 'aorticBypass' && S.aorticSurgeryCompletedAt != null &&
       S.advancedCare.aorticBypass.phase !== 'rewarming') ADVANCED.action(S, 'aorticBypass', false, fmt);
   if (S.circulationStableSince != null && !circulationStable(S, bp(S))) S.circulationStableSince = null;
-  const dtMin = Math.max(1e-5, dtSec / 60);
+  const dtMin = dtSec / 60;
   advanceCompressions(S, dtSec);
   const inArrest = S.rhythm !== 'sinus';
   const inAsystole = S.rhythm === 'asystole';
@@ -2445,6 +2454,10 @@ function advancePhysiology(S, dtSec) {
   const thyroidDepression = clamp(S.myxedemaSeverity || 0, 0, 1);
   const previousTime = S.t;
   S.t += dtSec;
+  // 同一段合用只提示一次；任一药结束后允许下次合用重新提示。
+  for (const pair of Object.keys(S._ix || {})) {
+    if (!pair.split('|').every(name => hasInteractionExposure(S, name))) delete S._ix[pair];
+  }
   ADVANCED.advance(S, dtSec);
   DIAGNOSTICS.advanceTroponin(S, dtMin);
 
@@ -2572,6 +2585,8 @@ function advancePhysiology(S, dtSec) {
     /* 「体征类」效应用平台型时程：输注期间维持（泵入/持续静滴），停药后按半衰期消退。
        替代原来"一给就指数衰减、10 分钟后效应基本消失"的写法——
        那是去甲肾上腺素 32 μg/min 只升 4 mmHg 的原因。 */
+    // 纳洛酮通过专用拮抗状态起效；旧存档中的通用兴奋效应也不再叠加。
+    if (p.id === 'naloxone' || (sub?.cls === '阿片' && opioidAntagonized)) continue;
     const cMod = BENZODIAZEPINES.has(p.id) ? bolusActivity(p, S.t) * benzoAvailable : bolusEffectModifier(p, el, lag, ke);
     concOf[p.n] = Math.max(concOf[p.n] || 0, p.scale * cMod);
     if (THYROID_THERAPY.has(p.id)) {
@@ -2584,7 +2599,6 @@ function advancePhysiology(S, dtSec) {
     }
     /* 阿片类：记录当前最大的效应浓度（用于呼吸抑制深度） */
     if (sub?.cls === '阿片') {
-      if (opioidAntagonized) continue;
       opioidTone = Math.max(opioidTone, p.scale * c);
     }
     recordAdverseExposure(adverseExposures, sub, p.scale * cMod);
@@ -2730,9 +2744,9 @@ function advancePhysiology(S, dtSec) {
   const dialysisMinutes = clamp((S.dialysisUntil - previousTime) / 60, 0, dtMin);
   if (dialysisMinutes > 0) {
     const retention = Math.exp(-Math.LN2 / 90 * dialysisMinutes);
-    S.cr = clamp(S.cr * retention, 40, 1400);
+    S.cr = Math.min(S.cr, Math.max(40, S.cr * retention));
     S.bun = clamp(S.bun * retention, 1.5, 160);
-    if (S.t >= S.dialysisUntil) S.log.push([fmt(S.t), '血液透析已结束，需复查血钾并观察反跳', 'info', S.t, null, true]);
+    if (S.t >= S.dialysisUntil) S.log.push([fmt(S.dialysisUntil), '血液透析已结束，需复查血钾并观察反跳', 'info', S.dialysisUntil, null, true]);
   }
   if (crrtActive) {
     // 连续清除逐步逼近置换液平衡，肾功能与自身尿量继续独立计算。
@@ -2751,13 +2765,17 @@ function advancePhysiology(S, dtSec) {
   const dNa = (S.na - naPrev) / dtMin;                     // mmol/L/min
   S.naRate = lerp(S.naRate || 0, dNa, clamp(0.4 * dtMin, 0, 1));
   /* 自由水：模块给的水负荷 − 肾脏排水（SIADH 时 waterClear 被下调） */
-  const fwClear = 0.0025 * (S.waterClear == null ? 1 : S.waterClear) * Math.max(0, S.freeWater || 0) * dtMin;
-  if (fwClear > 0) {
-    const denom = Math.max(6, S.ecfVd + (S.freeWater || 0));
-    S.naMass = clamp((S.naMass || 0) * (1 - fwClear / denom), 600, 3200);
-  }
-  S.freeWater = clamp((S.freeWater || 0)
-      + ((S.freeWaterRate || 0) - 0.0025 * (S.waterClear == null ? 1 : S.waterClear) * Math.max(0, S.freeWater)) * dtMin
+  const extraWater = Math.max(0, S.freeWater);
+  const clearedFraction = -Math.expm1(-0.0025 * (S.waterClear ?? 1) * dtMin);
+  // 同一稀释容积可同时含清水和晶体液，仅超出入院基线的钠可随扩容量排出。
+  const baselineMass = (S.na0 ?? 140) * S.ecfVd;
+  const salineVolume = clamp((S.naMass - baselineMass) / S.na, 0, extraWater);
+  const salineLoss = salineVolume * clearedFraction;
+  // 高钠时保留纠正水缺失所需的水，超出的无电解质水才参与额外清除。
+  const waterNeeded = Math.max(0, (S.naMass - salineVolume * S.na) / 140 - S.ecfVd);
+  const waterLoss = Math.max(0, extraWater - salineVolume - waterNeeded) * clearedFraction;
+  S.naMass = clamp(S.naMass - salineLoss * S.na, 600, 3200);
+  S.freeWater = clamp(S.freeWater + (S.freeWaterRate || 0) * dtMin - salineLoss - waterLoss
       - S.uo * dtMin / 1000 * 0.35, -3, 14);
   /* 脑水肿：绝对低渗 + 血钠下降速率（dICP/dt ∝ -dNa/dt） + 严重高血压
      —— 替代原来模块里直接给 S.gcs 设上限的做法 */
@@ -3029,7 +3047,9 @@ function advancePhysiology(S, dtSec) {
   const prevTemp = S.temp;
   const regulated = temperatureDevice && ADVANCED.active(S, temperatureDevice) &&
     ADVANCED.regulateTemperature(S, temperatureDevice, dtSec, fmt);
-  if (!regulated) S.temp = lerp(S.temp, tempT, 1 - Math.exp(-0.05 * dtMin));
+  // 复温可能在本步中途完成；停机后的秒数按患者自身的热平衡推进。
+  const passiveSeconds = regulated ? S.t - (S.advancedCare[temperatureDevice].stoppedAt ?? S.t) : dtSec;
+  if (passiveSeconds > 0) S.temp = lerp(S.temp, tempT, -Math.expm1(-0.05 * passiveSeconds / 60));
   if (env.cooling && S.temp <= COOLING_TARGET) {
     if (prevTemp > COOLING_TARGET) S.temp = COOLING_TARGET;
     env.cooling = 0;
@@ -3361,12 +3381,12 @@ function evaluateRhythm(S, dtMin) {
   }
 }
 
-function triggerVf(S) {
+function triggerVf(S, message = '室颤！立即除颤') {
   if (S.rhythm !== 'sinus') return;
   S.rhythm = 'vf'; S._vfMin = 0; S._vfRisk = 0; S.arrests = (S.arrests || 0) + 1;
   if (!S.cprUnnecessary) stopCompressions(S);
   applyArrestPhysiology(S);
-  note(S, 'vf', '室颤！立即除颤', 'crit');
+  note(S, 'vf', message, 'crit');
 }
 
 function note(S, id, msg, lvl) {
@@ -3419,7 +3439,7 @@ function assessCirculationObservation(S, pressure) {
   }
   if (timed.length) {
     const names = [...new Set(timed.map(p => p.n || p.id))].join('、');
-    const endsAt = Math.max(...timed.map(timedSupportEndsAt));
+    const endsAt = Math.max(...timed.map(drugCourseEndsAt));
     const remainingSeconds = Math.ceil(endsAt - S.t - 1e-7);
     return { phase: 'legacy', remainingSeconds, endsAt,
       reason: `${names}仍在起效，预计 ${observationTime(remainingSeconds)}后药效消退，再观察循环稳定 ${minutes} 分钟` };
@@ -3812,6 +3832,7 @@ function testSample(S, id) {
     sample.plt = Number.isFinite(S.plt) ? Math.round(S.plt) : null;
   }
   if (id === 'ecg') {
+    sample.longQt = !!S.traits?.some(t => t.id === 'long_qt');
     Object.assign(sample, { stemi: S.stemi || 0, qrsWide: S.qrsWide || 0, tca: S.tca || 0, digoxin: S.digoxinLoad || 0 });
   }
   const test = TESTS[id];
@@ -4084,7 +4105,7 @@ const API = {
               auscultate, orderTest, pollTests, testValue, chestXrayReports, restoreChestXrayReports,
               computeMap, fmt, endCase, setBleedingRate, restoreBleeding, caseDifficulty, allowsRiskyActions, procedureRisk, procedureRetryBlock, resolveProcedure,
               benzodiazepineExposure, restoreBenzodiazepines, temperatureStatus, restoreTemperature, infusionDetails, infusionProgress, drugActivity, infusedDrugActivity: drugActivity,
-              stopInfusion, insulinActivity,
+              stopInfusion, insulinActivity, triggerVf,
                pumpRate, pumpOrder, pumpEffect, pumpDelivery, pausePump, stopPump, finishPumps, drugPrice, restoreDrugCost,
                coagulation, heparinActivity, activeCirculationSupport,
               hill, computePh, computePcwp, effectiveDeadSpace, roomAirSaturation, restoreCardiorespiratory, restoreDischargeObservation };

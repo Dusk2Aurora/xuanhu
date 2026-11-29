@@ -250,6 +250,28 @@ async function main() {
       });
       assert.ok(scroll.extra > 0 && scroll.top > 0, '多项输注在固定区域内滚动');
     }
+    const baselineCost = await page.evaluate(() => {
+      const game = window.__LIFE_GAME;
+      game.startCase(window.CASEGEN.generate(2, 43, ['stemi']), true);
+      game.S.stemi = 1;
+      return game.S.cost;
+    });
+    await page.locator('#admissionIntro').click();
+    await page.locator('#btnOps').click();
+    await choose(procedure);
+    const pciState = () => page.evaluate(() => {
+      const { S } = window.__LIFE_GAME;
+      return [S.cost, S.reperfusionAt, S.stemi, S.actionDeductions || []];
+    });
+    const first = await pciState();
+    assert.equal(first[0], baselineCost + 2600);
+    assert.equal(first[2], 0.15);
+    await page.reload();
+    await enterWard(page);
+    await page.evaluate(() => { window.__LIFE_GAME.S.t += 60; });
+    await page.locator('#btnOps').click();
+    await choose(procedure);
+    assert.deepEqual(await pciState(), first);
     assert.deepEqual(errors, []);
     console.log('床旁操作日志、定时输注进度、普通肝素泵药管理、刷新及床位隔离均通过。');
   } finally {

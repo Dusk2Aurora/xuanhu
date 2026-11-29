@@ -13,8 +13,7 @@ const TRAITS = [
     desc: '对青霉素类/头孢类过敏，给药后可发生过敏性休克',
     init: {},
     onDrug(S, sub, dose) {
-      if (sub.cls !== '抗菌药') return null;
-      if (!['头孢曲松', '哌拉西林他唑巴坦', '美罗培南', '万古霉素'].includes(sub.n)) return null;
+      if (!['amoxicillin', 'ceftriaxone', 'piperacillin', 'meropenem'].includes(sub.id)) return null;
       S.anaphyl = clamp((S.anaphyl || 0) + 0.85, 0, 1);
       S.log.push([E_fmt(S.t), `过敏反应：${sub.n} 触发过敏性休克`, 'bad']);
       return 'anaphylaxis';
@@ -28,8 +27,7 @@ const TRAITS = [
       if (!['胺碘酮', '氟哌啶醇', '氯扎平', '左氧氟沙星', '氟康唑', '伏立康唑', '昂丹司琼'].includes(sub.n)) return null;
       S.qtRisk = (S.qtRisk || 0) + 1;
       S.log.push([E_fmt(S.t), `长 QT 体质：${sub.n} 增加了致心律失常风险`, 'warn']);
-      if (S.qtRisk >= 2) { S.rhythm = 'vf'; S.arrests = (S.arrests || 0) + 1; S._vfMin = 0;
-        S.log.push([E_fmt(S.t), '尖端扭转型室速！立即除颤', 'bad']); }
+      if (S.qtRisk >= 2) root.LIFE.triggerVf(S, '尖端扭转型室速！立即除颤');
       return 'qt';
     },
   },
@@ -62,11 +60,11 @@ const TRAITS = [
     id: 'g6pd', n: 'G6PD 缺乏', short: 'G6PD',
     desc: '红细胞缺乏葡萄糖-6-磷酸脱氢酶，氧化性药物可致溶血',
     init: {},
-    onDrug(S, sub, dose) {
-      if (!['阿司匹林', '呋塞米', '左氧氟沙星', '磺胺甲噁唑', '伯氨喹', '维生素 K1', '对乙酰氨基酚'].includes(sub.n)) return null;
-      S.hemolysis = clamp((S.hemolysis || 0) + 0.6, 0, 1);
-      S.log.push([E_fmt(S.t), `G6PD 缺乏：${sub.n} 诱发溶血`, 'bad']);
-      return 'hemolysis';
+    onDrug(S, sub) {
+      const overdose = sub.id === 'acetaminophen' && root.LIFE.acetaminophenExposure(S).highRisk;
+      if (sub.id !== 'levofloxacin' && !overdose) return null;
+      S.log.push([E_fmt(S.t), `G6PD 缺乏：${sub.n}${overdose ? '高剂量暴露' : ''}，需留意溶血征象`, 'warn']);
+      return 'hemolysisRisk';
     },
   },
   {
@@ -142,10 +140,17 @@ function restore(S) {
 
 /* 给药时的体质检查 */
 function onDrug(S, sub, dose) {
-  for (const t of (S.traits || [])) {
-    try { const r = t.onDrug && t.onDrug(S, sub, dose); if (r) return r; } catch (e) {}
+  let firstReaction = null;
+  for (const trait of S.traits || []) {
+    try {
+      const reaction = trait.onDrug?.(S, sub, dose);
+      if (!firstReaction && reaction) firstReaction = reaction;
+    } catch {
+      // Keep processing the other traits if a legacy hook is unusable.
+      continue;
+    }
   }
-  return null;
+  return firstReaction;
 }
 
 /* 每帧：体质带来的持续后果 */
@@ -162,7 +167,11 @@ function tick(S, dtMin) {
   }
   if (S.hemolysis > 0) {
     /* 溶血丢的是红细胞质量（v0.3：hb 是 rbcMass/vol 的导出量，不再直接写 hb） */
-    S.rbcMass = Math.max(20, (S.rbcMass || 0) - S.hemolysis * 0.06 * S.vol * dtMin);
+    // 游戏中的一次急性发作逐渐消退，积分得到本步损失的红细胞量。
+    const recoveryRate = Math.LN2 / (12 * 60);
+    const resolved = S.hemolysis * -Math.expm1(-recoveryRate * dtMin);
+    S.rbcMass -= Math.min(Math.max(0, S.rbcMass - 20), 0.06 * S.vol * resolved / recoveryRate);
+    S.hemolysis -= resolved;
   }
 }
 

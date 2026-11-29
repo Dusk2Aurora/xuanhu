@@ -11,6 +11,95 @@ const E = require('../prototype/engine.js');
 try { const _E = require('../prototype/engine.js'); _E.setIdentity && _E.setIdentity({ name:'测试患者', sex:'男', age:45, weight:70, height:172 }); } catch (e) {}
 const G = globalThis.CASEGEN;
 
+const assert = require('node:assert/strict');
+{
+  const patient = E.create({ id: 'time-boundary', init: { ...G.BASE },
+    advance() { throw new Error('invalid timestep reached disease progression'); } });
+  const before = JSON.stringify(patient);
+  for (const seconds of [0, -1, NaN, Infinity]) {
+    E.tick(patient, seconds);
+    G.step(patient, seconds, E);
+    assert.equal(JSON.stringify(patient), before);
+  }
+  const burn = G.MODULES.find(m => m.id === 'burn');
+  assert.deepEqual(burn.check({ map: 0 }), ['平均动脉压不足']);
+  assert.deepEqual(burn.check({ map: 68 }), []);
+}
+
+{
+  const make = () => E.create({ id: 'renal-clearance', init: { ...G.BASE } });
+  const treated = make(), control = make();
+  for (const patient of [treated, control]) patient.cr = 30;
+  treated.dialysisUntil = 20;
+  E.tick(treated, 30);
+  E.tick(control, 30);
+  assert.equal(treated.cr, control.cr);
+  assert.equal(treated.log.find(entry => entry[1].includes('血液透析已结束'))[3], 20);
+}
+
+// 同一稀释容积：纯水、混合负荷、等渗扩容，以及用于补足既有水缺失的清水。
+for (const [admissionNa, addedSodium, addedWater, expectedSaltVolume, expectFreeLoss] of [
+  [140, 0, 2, 0, true],
+  [140, 140, 2, null, true],
+  [140, 280, 2, 2, false],
+  [155, 0, 0.5, 0, false],
+]) {
+  const bed = E.create({ id: 'water-partition', init: { ...G.BASE, na: admissionNa } });
+  bed.freeWater = addedWater;
+  bed.naMass = admissionNa * bed.ecfVd + addedSodium;
+  const initialMass = bed.naMass;
+  const concentration = initialMass / (bed.ecfVd + addedWater);
+  const saltVolume = expectedSaltVolume ?? addedSodium / concentration;
+  E.tick(bed, 60);
+  const saltLoss = (initialMass - bed.naMass) / concentration;
+  assert.ok(Math.abs(saltLoss - saltVolume * -Math.expm1(-0.0025)) < 1e-9);
+  const freeLoss = addedWater - bed.freeWater - bed.uo * 0.00035 - saltLoss;
+  assert.ok(expectFreeLoss ? freeLoss > 1e-6 : Math.abs(freeLoss) < 1e-9);
+}
+
+// 肝衰与高渗共病时，两个排序都须保留引擎记录的器官损伤。
+for (const modules of [['hhs', 'liverFailure'], ['liverFailure', 'hhs']]) {
+  const S = E.create(G.generate(4, 43, modules));
+  assert.deepEqual(S.cas.cases, modules);
+  S.insult.hyperosmol = 4;
+  S.glu = 44;
+  S.gcs = 8;
+  E.tick(S, 10);
+  const accumulated = S.insult.hyperosmol;
+  assert.ok(accumulated > 4);
+  G.step(S, 10, E);
+  assert.equal(S.insult.hyperosmol, accumulated);
+}
+
+// 肝病钩子保留华法林造成的凝血缺口。比较相同暴露与肝损下的一次完整推进。
+for (const recovering of [false, true]) {
+  const results = [];
+  for (const modules of [['warfarinBleed', 'liverFailure'], ['liverFailure', 'warfarinBleed']]) {
+    const S = E.create(G.generate(4, 43, modules));
+    S.coag = 0.14;
+    if (recovering) assert.ok(E.give(S, 'lactulose'));
+    E.tick(S, 10);
+    const before = S.coag, injury = S.hepatotox, load = S.warfarinLoad;
+    G.step(S, 10, E);
+    const repaired = Math.max(0, injury - S.hepatotox);
+    assert.equal(repaired > 0, recovering);
+    const expected = before + 0.66 * (load - S.warfarinLoad) + 0.78 * repaired;
+    assert.ok(Math.abs(S.coag - expected) < 1e-10);
+    results.push(S.coag);
+  }
+  assert.ok(Math.abs(results[0] - results[1]) < 1e-10);
+}
+
+{
+  const S = E.create(G.generate(2, 43, ['tca']));
+  const load = S.tca;
+  assert.ok(load > 0.35);
+  E.ACTIONS.hemoperfusion.apply(S);
+  assert.equal(S.tca, load);
+  assert.match(S.log.at(-1)[1], /三环类.*不推荐体外清除/);
+  assert.equal(S.log.at(-1)[2], 'warn');
+}
+
 const out = [];
 function check(name, ok, detail) { out.push({ name, ok, detail }); }
 
@@ -1054,6 +1143,21 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
   check('碳氧血红蛋白降低氧输送，血氧仪可维持假正常', Math.abs(healthy.pao2 - co.pao2) < 0.1 &&
     Math.abs(healthy.spo2 - co.spo2) < 0.1 && co.spo2 >= 94 && co.do2 < healthy.do2 * 0.7,
     `SpO₂ ${co.spo2.toFixed(1)}%，氧输送 ${Math.round(healthy.do2)} → ${Math.round(co.do2)} mL/min`);
+
+  // 严重低氧旧档的静脉值可能来自默认值。无体外氧合时，分流不能给动脉血增氧。
+  for (const shunt of [0, 0.5]) {
+    const saved = { pao2: 25, shunt, svo2: 0.8 };
+    const patient = Object.assign(E.create({ id: 'legacy-hypoxia', init: { ...G.BASE } }), saved);
+    E.restoreCardiorespiratory(patient, saved);
+    assert.ok(patient.pao2 <= patient.endCapillaryPo2);
+    assert.ok(patient.svo2 < E.hill(patient.endCapillaryPo2));
+    if (shunt === 0) assert.equal(patient.pao2, saved.pao2);
+    else assert.ok(patient.pao2 < saved.pao2);
+    const monitor = E.snapshot(patient);
+    assert.equal(monitor.spo2, Math.round(E.hill(patient.pao2) * 100));
+    E.orderTest(patient, 'poct_abg');
+    assert.equal(patient.tests.poct_abg.sample.s.pao2, monitor.pao2);
+  }
 
   const oldSample = { s: { pao2: 631, spo2: 90 } };
   const saved = { pao2: 631, spo2: 90, shunt: 0.25, svo2: 0.50, labSnap: { abg: oldSample } };

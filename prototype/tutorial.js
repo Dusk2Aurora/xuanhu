@@ -24,7 +24,7 @@ const PAGES = [
       <div class="tut-row"><b>4 查体</b><span>同页做床旁查体：瞳孔、双肺听诊、循环灌注、腹部压痛……</span></div>
       <div class="tut-row"><b>5 开检查</b><span>血气、电解质、血常规、心电图、床旁胸片等，有采样与回报时间。</span></div>
       <div class="tut-row"><b>6 处理</b><span>给药、操作（补液、吸氧、导尿、除颤……），然后等起效。</span></div>
-      <div class="tut-row"><b>7 复评出院</b><span>复查关键指标，达标后在菜单首项「出院评估」办理出院。</span></div>
+      <div class="tut-row"><b>7 复评结案</b><span>复查关键指标，达标后从菜单办理出院。部分急诊病例还需完成专科交接。</span></div>
       <div class="tut-note">第一步永远是「先确认他会不会马上死」：气道、呼吸、循环。</div>`,
   },
   {
@@ -43,14 +43,14 @@ const PAGES = [
       <div class="tut-row"><b>来源</b><span>患者自述、家属转述、现场目击、急救交接、既往病历。同一件事不同来源可能说法不同。</span></div>
       <div class="tut-row"><b>主题</b><span>现病史、既往史、用药与暴露、药物过敏、院前情况。</span></div>
       <div class="tut-row"><b>先问什么</b><span>起病时间、诱因、进展、伴随症状、用过什么药、有没有过敏。</span></div>
-      <div class="tut-row"><b>急诊首诊</b><span>难度 6 时病历几乎空白，必须靠问诊+查体+检查自己取证。</span></div>
+      <div class="tut-row"><b>急诊首诊</b><span>难度 6 入院时只给来诊线索和首测。患者可能漏述或隐瞒病史，需结合不同来源、查体和检查取证。</span></div>
       <div class="tut-note">问诊不花时间也不花钱，是性价比最高的信息源。先把能问的都问了。</div>`,
   },
   {
     id: 'exam', title: '查体与开检查', html: `
       <div class="tut-h">先便宜、快、能定位的</div>
       <div class="tut-row"><b>床旁查体</b><span>10 项：意识与抽搐、双侧瞳孔、气道与呼吸、双肺听诊、循环灌注、双下肢、腹部、尿量等。立即出结果。</span></div>
-      <div class="tut-row"><b>快速床旁</b><span>指尖血糖、床旁血酮、12 导联心电图。几分钟出结果。</span></div>
+      <div class="tut-row"><b>快速床旁</b><span>指尖血糖、床旁血酮、12 导联和右胸导联心电图。几分钟出结果。</span></div>
       <div class="tut-row"><b>常规化验</b><span>血气、电解质+肾功、血常规、乳酸、凝血。有采样与回报延迟。</span></div>
       <div class="tut-row"><b>影像</b><span>床旁胸片、床旁超声、CT。用来确认气胸、肺水、积液、出血。</span></div>
       <div class="tut-row"><b>复查</b><span>治疗后再抽一次，看趋势。单点值正常不代表在好转。</span></div>
@@ -160,7 +160,8 @@ const PAGES = [
       <div class="tut-row"><b>1–2</b><span>单一病理，病史完整。适合熟悉操作。</span></div>
       <div class="tut-row"><b>3</b><span>两种病理叠加，开始互相影响。</span></div>
       <div class="tut-row"><b>4–5</b><span>三种病理 + 基础病 + 特殊体质，初始病史逐级减少。</span></div>
-      <div class="tut-row"><b>6 急诊首诊</b><span>病情同 5 级，但病历几乎空白，全靠自己取证。</span></div>
+      <div class="tut-row"><b>6 急诊首诊</b><span>自主取证，误操作可能伤害患者，手术也可能失败。适合有临床基础的玩家。</span></div>
+      <div class="tut-row"><b>专科病例</b><span>包括复杂心律失常、复杂冠脉、主动脉夹层分型、凝血急症、药物中毒和内分泌危象。</span></div>
       <div class="tut-h" style="margin-top:14px">三个现实规则（可独立开关）</div>
       <div class="tut-row"><b>医保与自付</b><span>家庭自付用到预算的一半免扣，用满扣 15 分，达到两倍扣 30 分封顶。</span></div>
       <div class="tut-row"><b>真实出院</b><span>允许签字放人，但可能扣分或判失败。</span></div>

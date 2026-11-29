@@ -67,7 +67,7 @@ const DEBUG_TOOLS = (function () {
 /* 上级医师是否主动提示：默认关闭，改为"求助制"——只在点「问上级」时给提示，其余时候只做给药点评 */
 let autoHint = false;   /* 无障碍：大字号模式（全局缩放 1.10） */   /* 暂停：所有床位都停止推进 */
 let level = (function(){ try { return localStorage.getItem('life.level') || 'intern'; } catch(e){ return 'intern'; } })();
-/* 1–5 级调节病情与交接详略，6 级沿用 5 级病情。指导强度单独选择。 */
+/* 1–5 级调节病情与交接详略。6 级增加专科病例、限制首诊信息并启用处置风险。 */
 let caseDiff = (function(){
   try { const v = Number(localStorage.getItem('life.caseDiff')); if (Number.isInteger(v) && v >= 1 && v <= 6) return v; } catch (e) {}
   return 3;
@@ -158,7 +158,7 @@ const ORGAN_META = {
     ['意识', s.gcs, 'GCS'], ['脑灌注', s.map < 60 ? '不足' : '正常', ''], ['瞳孔', s.gcs < 6 ? '散大' : '等大', ''],
     ['床旁观察', E.convulsionSigns(state) ?? '未见抽搐', ''], eegOrganRow(state)]},
   lung:    {n:'肺',   f: s => [['SpO₂', s.spo2 ?? '无信号', s.spo2 == null ? '' : '%'], ['PaO₂', s.pao2, 'mmHg'], ['FiO₂', Math.round(s.fio2 * 100), '%'], ['PaCO₂', s.paco2, 'mmHg'], ['RR', s.rr, s.vent ? 'rpm · 机械通气' : 'rpm']]},
-  heart:   {n:'心脏', f: s => [['HR', s.hr, 'bpm'], ['EF', s.rhythm === 'sinus' ? s.ef : '—', s.rhythm === 'sinus' ? '%' : ''], ['MAP', s.map, 'mmHg'], ['心律', s.rhythm === 'sinus' ? '窦性' : (s.rhythm === 'vf' ? '室颤' : '心静止'), '']]},
+  heart:   {n:'心脏', f: (s, state) => [['HR', s.hr, 'bpm'], ['EF', E.hasPulse(state) ? s.ef : '—', E.hasPulse(state) ? '%' : ''], ['MAP', s.map, 'mmHg'], ['心律', LIFE_ECG.rhythmLabel(state), '']]},
   liver:   {n:'肝脏', f: (s, state) => [['凝血系数', E.coagulation(state).toFixed(2), ''], ['肝损伤指数', s.hepato, '']]},
   stomach: {n:'胃',   f: (s, state) => [['上消化道出血', bleedingStatus(state, 'bleed'), '']]},
   spleen:  {n:'脾',   f: (s, state) => [['脾脏出血', bleedingStatus(state, 'spleen'), '']]},
@@ -183,7 +183,8 @@ function consciousnessStatus(gcs) {
 }
 
 function organState(id, s) {
-  if (id === 'heart') return s.rhythm !== 'sinus' ? 'crit' : (s.map < 65 || s.hr > 120 ? 'crit' : (s.hr > 100 ? 'warn' : 'ok'));
+  if (id === 'heart') return E.isArrest(s) || s.map < 65 || s.hr > 120 || s.hr < 45 ? 'crit' :
+    s.rhythm !== 'sinus' || s.hr > 100 ? 'warn' : 'ok';
   if (id === 'lung')  return s.spo2 == null || s.spo2 < 92 ? 'warn' : 'ok';
   if (id === 'kidney')return s.k > 6.5 ? 'crit' : (s.k > 5.5 || s.uo < 0.5 ? 'warn' : 'ok');
   if (id === 'liver') return s.hepato >= 0.75 ? 'crit' : (s.hepato > 0.45 ? 'warn' : 'ok');
@@ -220,7 +221,7 @@ function edOrganRows(id, s, patient) {
   switch (id) {
     case 'heart': return [
       ['HR', s.hr, 'bpm'], ['MAP', s.map, 'mmHg'],
-      ['心律', s.rhythm === 'sinus' ? '窦性' : s.rhythm === 'vf' ? '室颤' : '心静止', ''],
+      ['心律', LIFE_ECG.monitorRhythmLabel(patient), ''],
       tone ? ['张力评估', CASEGEN.vascularTone({ svrDrive: tone.value }).text, '测量于 ' + caseTime(tone.sampledAt)]
         : ['张力评估', '待查', '床旁查体 → 循环与末梢灌注'],
     ];
@@ -385,7 +386,7 @@ const REF = {hr:'60–100 bpm', bp:'90–140 / 60–90 mmHg', rr:'12–20 rpm',
              spo2:'95–100 %', temp:'36.1–37.5 ℃', gcs:'15'};
 function trend(k) {
   if (isEDIntake(S) && !['hr', 'bp', 'rr', 'spo2'].includes(k)) return '—';
-  if (k === 'spo2' && S.rhythm !== 'sinus') return '—';
+  if (k === 'spo2' && E.isArrest(S)) return '—';
   let h = S.history.slice(-12);
   if (k === 'temp') h = h.filter(sample => Number.isFinite(sample.temp));
   if (h.length < 3) return '—';
@@ -412,8 +413,7 @@ function renderStates() {
   const s = E.snapshot(S);
   const ed = isEDIntake(S);
   const out = [];
-  if (s.rhythm === 'vf') out.push('心室颤动');
-  else if (s.rhythm === 'asystole') out.push('心静止');
+  if (s.rhythm !== 'sinus') out.push(ed ? LIFE_ECG.monitorRhythmLabel(S) : LIFE_ECG.rhythmLabel(S));
   const gcsSource = ed ? edReading(S, E.knownResults(S), 'gcs') : null;
   const gcs = ed ? gcsSource?.value : s.gcs;
   const severity = consciousnessStatus(gcs);
@@ -1623,10 +1623,21 @@ function openActionSheet(patient) {
   openSheet('操作', patient.patient.name + ' · 急救与介入', actionRows(patient), patient);
 }
 
+function cardiacDestination(patient) {
+  if (patient.vtTerminatedAt != null) return '心脏监护';
+  if (patient.cardiologyHandoffAt != null || (patient.rhythm === 'complete_block' && patient.paced)) return '心内科';
+  return '';
+}
+
 function actionRows(patient) {
   const ed = isEDIntake(patient);
   const canRequestObstetrics = ed ? patient.patient.sex === '女' : patient.tags.includes('preeclampsia');
-  const actions = Object.entries(E.ACTIONS).filter(([id]) => !['aortic_replacement', 'tevar'].includes(id) && (id !== 'delivery' || canRequestObstetrics)).map(([id, a]) => {
+  const actions = Object.entries(E.ACTIONS).filter(([id]) => !['aortic_replacement', 'tevar', 'check_pulse'].includes(id) &&
+    (id !== 'delivery' || canRequestObstetrics) && (id !== 'cardiology_handoff' || cardiacDestination(patient))).map(([id, a]) => {
+    if (id === 'cardiology_handoff') return {
+      n: cardiacDestination(patient) === '心内科' ? '心内科接管' : '转入心脏监护',
+      tag: patient.cardiologyHandoffAt != null ? '已交接' : '复查并留观后交接', amt: '评估', run: () => performAction(id, a),
+    };
     if (ed && id === 'delivery') return {
       n: '产科会诊', tag: '', amt: '评估', run: () => {
         const weeks = E.knownResults(patient).gestationalWeeks?.value;
@@ -1670,7 +1681,9 @@ function actionRows(patient) {
       id === 'oxygen' && S.vent ? '将呼吸机 FiO₂ 调至 100%' : a.name;
     return { n: name, tag: a.scope || '', amt: a.cost ? '¥' + a.cost : '—', run: () => performAction(id, a) };
   });
-  return [{ n: '血管通路', tag: accessSummaryTag(patient), amt: '查看',
+  return [{ n: E.ACTIONS.check_pulse.name, tag: E.ACTIONS.check_pulse.scope || '', amt: '查体',
+      run: () => performAction('check_pulse', E.ACTIONS.check_pulse) },
+    { n: '血管通路', tag: accessSummaryTag(patient), amt: '查看',
       run: () => openRoutineAccess(patient) },
     { n: '高级设备与介入', tag: '中心静脉置管 · 生命支持 · 亚低温 · 血管手术', amt: '查看', run: () => openAdvancedCare(patient) },
     { n: '体温处置', tag: '高热 / 热射病物理降温 · 被动保暖', amt: '查看', run: () => openTemperatureSheet(patient) }, ...actions];
@@ -1694,7 +1707,8 @@ function performAction(id, a) {
   }
   const judged = judge(result[2] === 'good' && !result[6] ? assessment : null, result, patient);
   if (ed) {
-    const visibleResult = ['defib', 'cpr', 'oxygen', 'oxygen_off', 'intubate', 'extubate', 'pace', 'catheter', 'craniotomy', 'dialysis'].includes(id);
+    const visibleResult = ['defib', 'cpr', 'oxygen', 'oxygen_off', 'intubate', 'extubate', 'pace', 'catheter', 'craniotomy', 'dialysis',
+      'check_pulse', 'valsalva', 'cardioversion', 'cardiology_handoff'].includes(id) || (id === 'pci' && hasCoronaryEcgEvidence(patient));
     const documented = result[4] && E.getReport(patient, result[4])?.kind === 'procedure';
     const message = visibleResult || documented || result[2] === 'good' ? result[1] : `${a.name} · 处置回执请结合床旁情况复评`;
     result[5] = message; // 保留首诊当时实际展示的处置回执。
@@ -1712,6 +1726,12 @@ function reportRows(report, previous) {
   const times = [[label, caseTime(report.sampledAt)]];
   if (report.kind !== 'exam' && report.kind !== 'procedure') times.push(['回报时间', caseTime(report.reportedAt)]);
   if (previous) times.push(['上次对照', caseTime(previous.sampledAt) + '（上次 → 本次）']);
+  if (report.type === 'troponin' && Number.isFinite(report.values?.troponin) && Number.isFinite(previous?.values?.troponin) &&
+      Number.isFinite(previous.sampledAt) && report.sampledAt > previous.sampledAt) {
+    const minutes = Math.round((report.sampledAt - previous.sampledAt) / 60);
+    const delta = report.values.troponin - previous.values.troponin;
+    times.push(['两次采样变化', `${delta > 0 ? '+' : ''}${delta} ng/L（间隔 ${minutes} 分钟）`]);
+  }
   const values = report.rows.map(({ label, value, flag }) => {
     const before = previous?.rows.find(row => row.label === label);
     const reading = before && before.value !== value ? before.value + ' → ' + value : value;
@@ -1815,21 +1835,24 @@ function dischargeMenuRows(patient, assessment) {
       ], patient);
     } },
   ];
+  const destination = cardiacDestination(patient);
+  const readyLabel = destination ? '结束急诊留观' : '办理出院';
+  const assessLabel = destination ? `转入${destination}评估` : '出院评估';
   if (realismRules.signedDischarge) {
-    return [{ n: '办理出院', tag: '', amt: '签字', run: () => confirmSignedDischarge(patient) }];
+    return [{ n: readyLabel, tag: '', amt: '签字', run: () => confirmSignedDischarge(patient) }];
   }
   const rows = [{
-    n: assessment.ok ? '办理出院' : '出院评估', tag: '', amt: assessment.ok ? '办理' : '查看',
+    n: assessment.ok ? readyLabel : assessLabel, tag: '', amt: assessment.ok ? '办理' : '查看',
     run: () => {
       if (!isCurrentPatient(patient) || !hasCurrentWard()) return;
       const current = E.dischargeCheck(patient);
       if (assessment.ok && current.ok) {
-        E.endCase(patient, 'discharge', '达到出院标准');
+        E.endCase(patient, 'discharge', destination ? `已接管，转入${destination}` : '达到出院标准');
         settleBeds();
         return;
       }
       if (isEDIntake(patient)) {
-        openDetail('出院评估', patient.patient.name, [['评估结果', '<span id="edDischargeStatus"></span>']], '');
+        openDetail(assessLabel, patient.patient.name, [['评估结果', '<span id="edDischargeStatus"></span>']], '');
         $('#detail').dataset.view = 'discharge';
         refreshDischargeAssessment(patient, current);
         return;
@@ -1844,7 +1867,7 @@ function dischargeMenuRows(patient, assessment) {
         rows.push(['循环指标', '<span id="assessmentTone"></span> <button type="button" class="pill" id="inspectTone">查看心脏面板</button>']);
       }
       if (patient.tags.includes('preeclampsia')) rows.push(['产科进程', deliveryStatus(patient)]);
-      openDetail('出院评估', patient.patient.name, rows, current.reasons.join('\n'));
+      openDetail(assessLabel, patient.patient.name, rows, current.reasons.join('\n'));
       $('#detail').dataset.view = 'discharge';
       refreshDischargeAssessment(patient, current);
       $('#inspectTone')?.addEventListener('click', () => {
@@ -1865,9 +1888,10 @@ function dischargeMenuRows(patient, assessment) {
 }
 
 function confirmSignedDischarge(patient) {
-  openSheet('是否签字出院？', patient.patient.name, [
+  const handoff = cardiacDestination(patient);
+  openSheet(handoff ? '是否签字结束急诊留观？' : '是否签字出院？', patient.patient.name, [
     { n: '取消', tag: '', amt: '', run: openBedsideMenu },
-    { n: '确认签字出院', tag: '', amt: '', run: () => {
+    { n: handoff ? '确认签字结束急诊留观' : '确认签字出院', tag: '', amt: '', run: () => {
       if (!hasCurrentWard() || !realismRules.signedDischarge) return;
       if (E.signDischarge(patient)) settleBeds();
     } },
@@ -1876,8 +1900,11 @@ function confirmSignedDischarge(patient) {
 
 function refreshDischargeAssessment(patient, assessment) {
   const emergencyStatus = $('#edDischargeStatus');
+  const destination = cardiacDestination(patient);
+  const eligible = destination ? `已具备转入${destination}条件，可返回菜单结束急诊留观。` : '已达到出院标准，可返回菜单办理出院。';
   if (emergencyStatus) {
-    const message = assessment.ok ? '已达到出院标准，可返回菜单办理出院。' : '暂未达到出院标准，请结合床旁查体和已回报的检查复评。';
+    const message = assessment.ok ? eligible : destination ? '请结合床旁查体和心电图复评，完成留观和心内科接管。' :
+      '暂未达到出院标准，请结合床旁查体和已回报的检查复评。';
     if (message !== emergencyStatus.textContent) emergencyStatus.textContent = message;
     return;
   }
@@ -1891,7 +1918,7 @@ function refreshDischargeAssessment(patient, assessment) {
   }
   const warning = $('#dWarn');
   warning.classList.toggle('eligible', assessment.ok);
-  const message = assessment.ok ? '已达到出院标准，可返回菜单办理出院。' : assessment.reasons.join('\n');
+  const message = assessment.ok ? eligible : assessment.reasons.join('\n');
   if (message !== warning.textContent) warning.textContent = message;
   warning.style.display = 'block';
 }
@@ -1908,7 +1935,14 @@ function testRows(patient, group) {
         toast(t.name + '已开单，预计 ' + caseTime(order.readyAt) + ' 出报告');
         return;
       }
-      if (E.orderTest(patient, id) == null) { toast(t.unavailable || '当前无法开出这项检查', true); return; }
+      if (E.orderTest(patient, id) == null) {
+        if (id === 'coronary_angio' && !hasCoronaryEcgEvidence(patient)) {
+          toast('请先取得提示急性心肌缺血的心电图。', true);
+          return;
+        }
+        toast((typeof t.unavailable === 'function' ? t.unavailable(patient) : t.unavailable) || '当前无法开出这项检查', true);
+        return;
+      }
       checkBudget();
       saveGame();
       openTestGroup(patient, group);
@@ -1916,6 +1950,10 @@ function testRows(patient, group) {
       renderAll();
     },
   }));
+}
+
+function hasCoronaryEcgEvidence(patient) {
+  return E.reports(patient, 'ecg').some(({ values }) => values?.ischemicStDepression > 0 || values?.acuteStElevation > 0);
 }
 
 
@@ -2429,11 +2467,11 @@ function loop(ts) {
     /* 所有床位都记录危急状态，后台床位另有文字提醒。 */
     for (const b of beds) {
       const st = b.S;
-      const crit = st.rhythm !== 'sinus' ? st.rhythm :
+      const crit = E.isArrest(st) ? st.rhythm :
         (st.spo2 < 80 || (!isEDIntake(st) && st.k > 7) || E.bp(st).sys < 70 ? 'vitals' : null);
       if (crit && crit !== b.crit) {
         if (st !== S) {
-          const reason = crit === 'vf' ? '室颤' : crit === 'asystole' ? '心静止' : '生命体征';
+          const reason = crit === 'vitals' ? '生命体征' : LIFE_ECG.rhythmLabel(st);
           toast('⚠ 床位 ' + (beds.indexOf(b) + 1) + ' 危急：' + reason, true);
         }
         if (crit === 'vitals') warnings.add(st);
@@ -2481,7 +2519,7 @@ function pumpSound(ts, warnings, rPeak, inLobby) {
   for (const [i, bed] of beds.entries()) {
     const patient = bed.S;
     const bedIndex = beds.length > 1 ? i : undefined;
-    if (patient.rhythm === 'vf') {
+    if (patient.rhythm === 'vf' || patient.rhythm === 'pulseless_vt') {
       if (ts >= (bed.nextVfAlarmAt ?? 0)) {
         SOUND.alarm(patient, bedIndex);
         bed.nextVfAlarmAt = ts + 1500;
@@ -2574,6 +2612,7 @@ function checkCrucial() {
     lastCrit = key;
     if (s.rhythm === 'vf') { resetSpeed(); toast('室颤！立即除颤', true); }
     else if (s.rhythm === 'asystole') { resetSpeed(); toast('心静止', true); }
+    else if (s.rhythm === 'pulseless_vt') { resetSpeed(); toast('室速伴循环恶化，立即检查中央动脉搏动', true); }
   }
 }
 function resetSpeed() {
@@ -2617,7 +2656,7 @@ function stopObservation() {
 
 function edAttentionReason(st) {
   const s = E.snapshot(st);
-  if (s.rhythm !== 'sinus') return s.rhythm === 'vf' ? '室颤' : '心静止';
+  if (E.isArrest(st)) return LIFE_ECG.rhythmLabel(st);
   if (s.sys < 70 || s.map < 65) return '血压过低';
   if (s.spo2 != null && s.spo2 < 90) return '血氧过低';
   if (s.hr > 130 || s.hr < 45) return '心率异常';
@@ -3000,6 +3039,10 @@ function openStats() {
     '<td style="padding:6px 4px;text-align:right;font-weight:600">' + v + '</td></tr>';
   html += row('总局数', total);
   html += row('出院', cured);
+  for (const destination of ['转入心内科', '转入心脏监护']) {
+    const transferred = recs.filter(r => r.结局 === destination).length;
+    if (transferred) html += row(destination, transferred);
+  }
   html += row('出院判定失败', recs.filter(r => r.结局 === '出院判定失败').length);
   html += row('死亡', died);
   html += row('出院率', rate + '%');
@@ -3026,7 +3069,7 @@ function openStats() {
     html += last.map(r => {
       const sc = Number(r.评分) || 0;
       const w = Math.max(4, Math.round(sc * 1.6));
-      const col = r.结局 === '出院' ? '#7fb069' : '#c0392b';
+      const col = caseSucceeded(r) ? '#7fb069' : '#c0392b';
       return '<div style="display:flex;align-items:center;gap:8px;margin:4px 0">' +
         '<span style="flex:0 0 96px;font-size:11px;color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
         String(r.病例名 || '') + '</span>' +
@@ -3154,8 +3197,12 @@ function recordDiagnosis(st, dx, suffix = '', outcome) {
 function caseOutcomeLabel(st) {
   if (st.cas.exploration) return st.running ? '探索中' : '探索结束';
   if (st.dischargeOutcome?.status === 'failed') return '出院判定失败';
-  if (st.discharged) return '出院';
+  if (st.discharged) return st.cardiologyHandoffAt != null ? `转入${cardiacDestination(st)}` : '出院';
   return st.death ? '死亡' : '进行中';
+}
+
+function caseSucceeded(record) {
+  return ['出院', '转入心内科', '转入心脏监护'].includes(record.结局);
 }
 
 function archiveCase(st, wardCount) {
@@ -3287,7 +3334,7 @@ function caseSettingsRows(settings) {
 }
 
 function openCaseRecord(r) {
-  const ok = r.结局 === '出院';
+  const ok = caseSucceeded(r);
   const summary = [['诊断', r.诊断 || r.病例名], ['住院用时', r.耗时 + ' 分钟'], ['诊疗费用', money(r.费用)]];
   if (r.热射病入院阶段) summary.push(['热射病入院阶段', r.热射病入院阶段]);
   if (r.药费 != null) summary.push([r.药费部分记录 ? '药费含血制品（更新后）' : '药费（含血液制品）', money(r.药费)]);
@@ -3309,14 +3356,16 @@ function openCaseRecord(r) {
   for (const note of r.病史复盘 || []) summary.push(['病史复盘', note]);
   const signing = r.签字评估;
   if (signing) {
-    const labels = { normal: '符合全部出院条件', penalized: '未完全达标，扣分出院', failed: '仍有重大问题，本例失败' };
+    const labels = { normal: signing.disposition ? `符合${r.结局}条件` : '符合全部出院条件',
+      penalized: '未完全达标，扣分出院', failed: '仍有重大问题，本例失败' };
     summary.push(['签字时评估', labels[signing.status]]);
     if (signing.majorReasons.length) summary.push(['重大问题', signing.majorReasons.join('；')]);
     const remaining = signing.reasons.filter(reason => !signing.majorReasons.includes(reason));
     if (remaining.length) summary.push(['未达标项', remaining.join('；')]);
   }
   if (r.新成就?.length) summary.push(['新成就', r.新成就.join('、')]);
-  openDetail(ok ? '患者出院' : (r.结局 === '死亡' ? '患者死亡' : r.结局), [r.患者, r.时间].filter(Boolean).join(' · '), [], '');
+  const outcomeTitle = r.结局 === '出院' ? '患者出院' : r.结局 === '死亡' ? '患者死亡' : r.结局;
+  openDetail(outcomeTitle, [r.患者, r.时间].filter(Boolean).join(' · '), [], '');
   const detail = $('#detail');
   detail.classList.add('case-review', ok ? 'case-review-success' : 'case-review-failure');
   const body = document.createElement('div');
@@ -3475,10 +3524,10 @@ function showSeverePopup() {
   } else {
     if (S.gcs < 12) reasons.push('意识 GCS ' + S.gcs);
     if ((b.map ?? 90) < 65) reasons.push('MAP ' + Math.round(b.map));
-    if (S.rhythm === 'sinus' && S.spo2 < 90) reasons.push('SpO₂ ' + Math.round(S.spo2) + '%');
+    if (E.hasPulse(S) && S.spo2 < 90) reasons.push('SpO₂ ' + Math.round(S.spo2) + '%');
     if (S.k > 6.5) reasons.push('血钾 ' + S.k.toFixed(1));
     if (E.temperatureStatus(S.temp) === 'crit') reasons.push(`${temperatureLabel(S.temp)} ${S.temp.toFixed(1)}℃`);
-    if (S.rhythm !== 'sinus') reasons.push('心律异常');
+    if (S.rhythm !== 'sinus') reasons.push(LIFE_ECG.rhythmLabel(S));
     if (S.vent) reasons.push('已插管');
   }
   const el = document.createElement('div');
@@ -3640,7 +3689,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.58.3';
+const APP_VERSION = '1.59.0';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -4252,7 +4301,7 @@ function setCaseDiff(v) {
   caseDiff = Math.max(1, Math.min(6, v | 0));
   try { localStorage.setItem('life.caseDiff', String(caseDiff)); } catch (e) {}
   dismissSheet();
-  toast('病例难度：' + caseDiff);
+  toast(`病例难度 ${caseDiff} · ${CASE_DIFFICULTIES[caseDiff - 1][0]}`);
 }
 const CASE_DIFFICULTIES = [
   ['普通', '单一病理（原 1–2 合并）'],
@@ -4260,17 +4309,22 @@ const CASE_DIFFICULTIES = [
   ['危重', '双病理叠加 + 基础病'],
   ['极危', '三病理叠加 + 特殊体质'],
   ['噩梦', '三病理 + 双体质，交接线索有限'],
-  ['急诊首诊', '自主取证；患者可能漏述，误操作和手术失败会影响病程'],
+  ['急诊首诊', '自主取证与风险处置'],
 ];
 function caseDiffRows() {
-  return CASE_DIFFICULTIES.map(([name, desc], i) => ({
+  const rows = CASE_DIFFICULTIES.map(([name, desc], i) => ({
     n: (i + 1) + ' ' + name + ' · ' + desc, tag: (i + 1) === caseDiff ? '当前' : '', amt: '',
     run: () => setCaseDiff(i + 1),
   }));
+  return [...rows, { sec: [
+    '适合有临床基础的玩家。入院仅提供来诊线索和首测体征，需自行问诊、查体和选择检查。',
+    '可接诊复杂心律失常、特殊类型心梗、主动脉夹层、凝血急症、药物中毒和内分泌危象等专科病例。',
+    '患者可能漏述或隐瞒病史，误操作可能伤害患者，手术也可能失败。',
+  ].join('<br>') }];
 }
 function difficultyRows() {
   return [
-    { n: '病例难度', tag: '第 ' + caseDiff + ' 级', amt: '调整',
+    { n: '病例难度', tag: `${caseDiff} · ${CASE_DIFFICULTIES[caseDiff - 1][0]}`, amt: '调整',
       run: () => openSheet('病例难度', '病情复杂度与入院信息', caseDiffRows()) },
     { n: '指导强度', tag: (MENTOR.LEVELS[level] || MENTOR.LEVELS.intern).name, amt: '调整',
       run: () => openSheet('指导强度', '上级医师说多少', levelRows()) },
@@ -4653,7 +4707,7 @@ function isSevere(S) {
 }
 
 function severeCondition(st, pressure, includeVentilation = true) {
-  if (st.rhythm !== 'sinus') return st.rhythm === 'vf' ? '室颤' : st.rhythm === 'asystole' ? '心静止' : '心律异常';
+  if (E.isArrest(st)) return LIFE_ECG.rhythmLabel(st);
   if (consciousnessStatus(st.gcs) === 'crit') return '意识障碍';
   if ((pressure.map ?? 90) < 65) return '平均动脉压过低';
   if (st.spo2 < 90) return '血氧过低';
@@ -4696,6 +4750,11 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.59.0', notes: [
+    '第 6 级「急诊首诊」新增 6 种心内科病例，包括快速房颤、房室结折返性心动过速、三度房室传导阻滞、单形性室速、非 ST 段抬高型心梗及下壁心梗伴右室受累。',
+    '新增中央脉搏检查、改良 Valsalva 和同步电复律。可查右胸导联、肌钙蛋白趋势和冠脉造影。',
+    '急诊首诊还涵盖主动脉夹层分型、凝血急症、药物中毒和内分泌危象。患者可能漏述或隐瞒病史，需自主取证并承担处置风险，适合有临床基础的玩家。',
+  ] },
   { v: '1.58.3', notes: [
     '开启医保与自付后按实际家庭自付占预算的比例计分：用至 50% 免扣，用满扣 15 分，达到两倍封顶扣 30 分，中间按比例计算。',
     '费用明细可查看预计扣分，结算保留本例的自付、预算和扣分。普通模式及无病探索免扣费用分。',
@@ -4919,6 +4978,7 @@ function bindLobby() {
   const release = RELEASES[0];
   lobby.querySelector('.lobby-release summary').textContent = '更新记录 · v' + release.v;
   lobby.querySelector('.lobby-release ul').innerHTML = release.notes.map(n => `<li>${escapeHtml(n)}</li>`).join('');
+  lobby.querySelector('[data-act="diff"]').textContent = '难度设置（含急诊首诊）';
   lobby.querySelector('[data-act="download"]').hidden = !IS_WEB && !releaseBase;
     const actions = {
     handbook: openHandbook, records: openRecords, stats: openStats, chart: openChart, consult: openConsult,
@@ -4968,7 +5028,8 @@ function showLobby() {
     </button>`).join('') + `
     <button type="button" class="bed empty" data-new="${full ? 0 : 1}" ${full ? 'disabled' : ''}>
       <span class="no">${full ? '满' : '+'}</span>
-      <span class="nm">${full ? '床位已满' : '接诊新患者'}<span class="meta">${beds.length} / ${MAX_BEDS} 张床在用</span></span>
+      <span class="nm">${full ? '床位已满' : '接诊新患者'}<span class="meta">${beds.length} / ${MAX_BEDS} 张床在用${!full && caseDiff === 6 ? ' · 急诊首诊' : ''}</span>
+        ${!full && caseDiff === 6 ? '<span class="meta">自主取证与处置，开放专科危重病例</span>' : ''}</span>
     </button>
     <button type="button" class="bed empty" data-explore ${full ? 'disabled' : ''}>
       <span class="no">＋</span><span class="nm">无病探索<span class="meta">从健康状态开始 · 自由处置 · 无预算上限</span></span>

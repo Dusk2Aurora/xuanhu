@@ -51,4 +51,26 @@ assert.ok(Math.max(...vf.strip) - Math.min(...vf.strip) > 0.3);
 const flat = trace(0, 16, { rhythm: 'asystole' });
 assert.equal(flat.beats.length, 0);
 assert.ok(flat.strip.every(v => v === 0));
-console.log('ECG rate, QRS count, potassium and calcium changes, VF and asystole passed');
+
+for (const [rhythm, hr] of [['af', 146], ['avnrt', 179], ['complete_block', 38], ['monomorphic_vt', 176], ['pulseless_vt', 176]]) {
+  const { beats, strip } = trace(hr, 4, { rhythm });
+  const peaks = strip.filter((v, i) => v > 0.65 && v > strip[i - 1] && v >= strip[i + 1]);
+  assert.ok(beats.length >= 3, `${rhythm}: ventricular tracing has no QRS tones`);
+  assert.ok(Math.abs(peaks.length - beats.filter(t => t > 2000).length) <= 1, `${rhythm}: QRS count and tones differ`);
+  const intervals = beats.slice(1).map((at, i) => at - beats[i]);
+  const variation = Math.max(...intervals) - Math.min(...intervals);
+  assert.ok(rhythm === 'af' ? variation > 150 : variation <= 8, `${rhythm}: unexpected RR regularity`);
+}
+
+const vt = trace(176, 4, { rhythm: 'monomorphic_vt' });
+const pulselessVt = trace(176, 4, { rhythm: 'pulseless_vt' });
+assert.deepEqual(vt, pulselessVt, 'Pulse assessment distinguishes the two VT presentations');
+const narrow = trace(176, 4, { rhythm: 'avnrt' });
+assert.ok(vt.strip.filter(v => v > 0.60).length > narrow.strip.filter(v => v > 0.60).length * 1.8);
+
+const block = trace(38, 4, { rhythm: 'complete_block', atrialRate: 80 });
+const atrialPeaks = block.strip.map((v, i) => ({ v, i })).filter(({ v, i }) => v > 0.12 && v < 0.18 &&
+  v >= block.strip[i - 1] && v > block.strip[i + 1] && block.beats.every(at => Math.abs(at - (2000 + i * 4)) > 440));
+assert.ok(atrialPeaks.length >= 2, 'Complete heart block shows P waves independently of QRS');
+
+console.log('ECG morphology, RR regularity, QRS tones, electrolyte changes, and arrest rhythms passed');

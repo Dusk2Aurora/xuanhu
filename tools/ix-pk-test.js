@@ -325,7 +325,7 @@ for (const [condition, drug, hint, standardRescueCare = false] of [
   ['fibrinogenBleed', 'cryoprecipitate', 'replace'], ['fibrinogenBleed', 'fibrinogenConcentrate', 'replace'],
   ['pe', 'alteplase', 'anti'],
 ]) {
-  const S = E.create(CASEGEN.generate(2, 101, [condition]));
+  const S = E.create(CASEGEN.generateVersion(2, 101, 8, [condition]));
   S.standardRescueCare = standardRescueCare;
   const hasHint = () => MENTOR.hints(S).some(entry => entry.id === hint);
   const before = hasHint();

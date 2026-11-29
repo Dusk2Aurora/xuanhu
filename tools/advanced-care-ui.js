@@ -97,7 +97,7 @@ async function main() {
       .map(b => window.LIFE.advancedDevice(b.S, 'vaEcmo').trial).find(Boolean)), pending);
     await page.evaluate(() => {
       const game = window.__LIFE_GAME;
-      game.startCase(window.CASEGEN.generate(2, 101, ['aorticDissection']), true);
+      game.startCase(window.CASEGEN.generate(6, 101, ['aorticDissection']), true);
       game.S.t = game.E.orderTest(game.S, 'aorta_cta');
       game.E.pollTests(game.S);
     });

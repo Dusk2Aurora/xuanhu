@@ -19,6 +19,7 @@ const G = require('../prototype/generator.js');
 const A = require('../prototype/achievements.js');
 const share = require('../prototype/share.js');
 const emergency = require('../prototype/emergency-cases.js');
+const { drive: manageArrhythmia } = require('./cardiac-emergencies-test.js');
 require('../prototype/diagnosis.js');
 
 const DT = 10;              // 每步 10 秒
@@ -29,6 +30,7 @@ const TRACE = (process.argv.find(a => a.startsWith('--trace=')) || '').split('='
 const SEED_ARG = process.argv.find(a => a.startsWith('--seeds='));
 const SEED_N = SEED_ARG ? Math.max(1, +SEED_ARG.split('=')[1] || 5) : 5;
 const SEEDS = Array.from({ length: SEED_N }, (_, i) => (i + 1) * 101);
+const HISTORICAL_TEACHING_VERSION = 8;
 
 const has = (S, id) => !!(S.pk && S.pk.some(p => p.id === id));
 const bp = S => E.bp(S);
@@ -62,7 +64,30 @@ function standardBleedingCare(S) {
 }
 
 /* ---------- 各模块的规范治疗路径 ---------- */
+function coronaryCare(S) {
+  const coronary = require('../prototype/coronary-emergencies.js');
+  if (!S.tests.ecg) E.orderTest(S, 'ecg');
+  if (!S.given?.some(order => order.id === 'aspirin')) E.give(S, 'aspirin', 300);
+  if (!S.given?.some(order => order.id === 'heparin')) E.give(S, 'heparin', 5000);
+  if (S.tags.includes(coronary.NSTEMI)) {
+    const samples = E.reports(S, 'troponin');
+    if ((!S.tests.troponin || S.tests.troponin.done) && samples.length < 2) E.orderTest(S, 'troponin');
+    if (coronary.canOrderAngiography(S) && !S.tests.coronary_angio) E.orderTest(S, 'coronary_angio');
+  } else {
+    if (!S.tests.right_ecg) E.orderTest(S, 'right_ecg');
+    if (E.bp(S).sys < 90 && !S.given?.some(order => order.id === 'nacl')) E.give(S, 'nacl', 250);
+  }
+  const previous = S.procedures?.pci?.at(-1);
+  if (!S.reperfused && !coronary.pciBlocker(S) && (!previous || S.t - previous.t >= 600)) E.ACTIONS.pci.apply(S);
+}
+
 const TREAT = {
+  atrialFibrillationRvr: manageArrhythmia,
+  avnrt: manageArrhythmia,
+  completeHeartBlock: manageArrhythmia,
+  monomorphicVt: manageArrhythmia,
+  nstemi: coronaryCare,
+  inferiorRvMi: coronaryCare,
   warfarinBleed(S) {
     if (S.standardRescueCare) {
       if (!S.given?.some(o => o.id === 'vitamin_k')) E.give(S, 'vitamin_k');
@@ -398,7 +423,9 @@ const TREAT = {
 
 /* ---------- 跑一例 ---------- */
 function runOne(mod, seed, mode) {
-  const caseObj = G.generate(2, seed, [mod]);
+  const module = G.MODULES.find(m => m.id === mod);
+  const level = Math.max(2, module ? G.minimumDifficulty(module) : 1);
+  const caseObj = G.generate(level, seed, [mod]);
   const S = E.create(caseObj);
   const treat = TREAT[mod] || (() => {});
   const maxSec = MAX_MIN * 60;
@@ -480,7 +507,7 @@ function checkEmergencyCases() {
   for (const [id, seed, test] of [
     ['aorticDissection', 308, 'aorta_cta'], ['aorticDissectionB', 67, 'aorta_cta'], ['fallTrauma', 43, 'trauma_ct'],
   ]) {
-    const spec = G.generate(6, seed);
+    const spec = G.generateVersion(6, seed, HISTORICAL_TEACHING_VERSION);
     assert.deepEqual(spec.cases, [id]);
     assert.notDeepEqual(G.generateVersion(6, seed, 5).cases, [id]);
     const original = E.create(spec);
@@ -495,7 +522,7 @@ function checkEmergencyCases() {
 
   const arms = new Set();
   for (const seed of SEEDS.concat([2, 3, 5, 8, 13, 21, 34, 55])) {
-    const S = E.create(G.generate(2, seed, ['aorticDissection']));
+    const S = E.create(G.generateVersion(2, seed, HISTORICAL_TEACHING_VERSION, ['aorticDissection']));
     const report = E.examine(S, 'bilateral_bp');
     assert.match(report.rows.at(-1).value, /仍需结合症状及影像/);
     S.intake = { chief:{ text:'突发剧烈胸背痛' } };
@@ -512,7 +539,7 @@ function checkEmergencyCases() {
   assert.equal(negative.tests.trauma_ct, undefined);
   assert.equal(negative.cost, E.TESTS.aorta_cta.cost);
 
-  const S = E.create(G.generate(2, 101, ['aorticDissection']));
+  const S = E.create(G.generateVersion(2, 101, HISTORICAL_TEACHING_VERSION, ['aorticDissection']));
   const aorta = E.ACTIONS.aortic_replacement;
   const tevar = E.ACTIONS.tevar;
   aorta.apply(S);
@@ -558,7 +585,7 @@ function checkEmergencyCases() {
   assert.equal(S.aorticSurgeryStartedAt, startedAt);
   assert.equal(emergency.aorticSurgeryStatus(S), 'complete');
 
-  const B = E.create(G.generate(2, 101, ['aorticDissectionB']));
+  const B = E.create(G.generateVersion(2, 101, HISTORICAL_TEACHING_VERSION, ['aorticDissectionB']));
   const beforeLegs = E.examine(B, 'legs');
   assert.equal(beforeLegs.values.rightFootPerfusionReduced, 1);
   E.orderTest(B, 'aorta_cta');
@@ -590,7 +617,7 @@ function checkEmergencyCases() {
   assert.equal(emergency.tevarStatus(B), 'complete');
   assert.equal(B.cost - tevarCost, tevar.cost);
 
-  const uncomplicated = E.create(G.generate(2, 101, ['aorticDissectionB']));
+  const uncomplicated = E.create(G.generateVersion(2, 101, HISTORICAL_TEACHING_VERSION, ['aorticDissectionB']));
   uncomplicated.aorticLegMalperfusion = 0;
   E.orderTest(uncomplicated, 'aorta_cta');
   while (!uncomplicated.tests.aorta_cta.done) step(uncomplicated);
@@ -606,7 +633,7 @@ function checkStandardRescueCare() {
   for (let difficulty = 1; difficulty <= 6; difficulty++) {
     for (let seed = 0; seed < 1000; seed++) {
       oldCount += Number(G.generateVersion(difficulty, seed, 5).cases.some(id => rescueCases.has(id)));
-      const current = G.generate(difficulty, seed);
+      const current = G.generateVersion(difficulty, seed, HISTORICAL_TEACHING_VERSION);
       if (!current.cases.some(id => rescueCases.has(id))) continue;
       assert.equal(current.cases.length, 1);
       currentCount++;
@@ -620,7 +647,7 @@ function checkStandardRescueCare() {
     ['digoxinTox', 170, 210, 'digoxinFab'], ['mtxDelayed', 232, 231, 'glucarpidase'],
     ['fibrinogenBleed', 43, 407, 'fibrinogenConcentrate'],
   ]) for (const [difficulty, seed] of [[1, standardSeed], [6, edSeed]]) {
-    const spec = G.generate(difficulty, seed);
+    const spec = G.generateVersion(difficulty, seed, HISTORICAL_TEACHING_VERSION);
     const S = E.create(spec, spec.patient);
     assert.deepEqual(S.cas.cases, [id]);
     if (id !== 'fibrinogenBleed') {
@@ -665,7 +692,7 @@ function checkHeatstrokeCourseAndFrequency() {
   advanceUntil(delayed, 180);
   assert.ok(E.dischargeCheck(delayed).ok && delayed.coag > 0.90);
 
-  const laterSpec = G.generate(1, 633);
+  const laterSpec = G.generateVersion(1, 633, HISTORICAL_TEACHING_VERSION);
   const later = E.create(laterSpec, laterSpec.patient);
   assert.deepEqual(laterSpec.cases, ['heatstroke']);
   assert.equal(later.heatstrokePresentation, 'postCooling');
@@ -690,10 +717,10 @@ function checkHeatstrokeCourseAndFrequency() {
   assert.equal(oldReplay.cas.init.temp, 41.4);
   assert.match(oldReplay.cas.complaint, /持续暴露约四小时/);
   assert.equal(oldReplay.heatstrokePresentation, undefined);
-  assert.notDeepEqual(G.generate(1, 91).cases, oldReplay.cas.cases);
+  assert.notDeepEqual(G.generateVersion(1, 91, HISTORICAL_TEACHING_VERSION).cases, oldReplay.cas.cases);
 
   const intake = require('../prototype/intake.js');
-  const ed = E.create(G.generate(6, 276));
+  const ed = E.create(G.generateVersion(6, 276, HISTORICAL_TEACHING_VERSION));
   assert.equal(ed.heatstrokePresentation, 'postCooling');
   assert.deepEqual(intake.view(ed).known, []);
   assert.ok(intake.ask(ed, 'ems', 'prehospital').evidence.some(entry => /41\.5℃.*物理降温/.test(entry.text)));
@@ -702,7 +729,7 @@ function checkHeatstrokeCourseAndFrequency() {
   for (let difficulty = 1; difficulty <= 6; difficulty++) {
     for (let seed = 0; seed < 1000; seed++) {
       const previous = G.generateVersion(difficulty, seed, 7);
-      const current = G.generate(difficulty, seed);
+      const current = G.generateVersion(difficulty, seed, HISTORICAL_TEACHING_VERSION);
       for (const [id, counts] of Object.entries(frequencies)) {
         counts[0] += Number(previous.cases.includes(id));
         counts[1] += Number(current.cases.includes(id));
@@ -730,7 +757,7 @@ function checkCombinedDischarge() {
   runCare(pancreatic, 3 * 3600);
   assert.ok(pancreatic.lactProd < 0.07, '补液恢复灌注后胰腺炎的乳酸驱动回落');
 
-  const chronic = G.generate(3, 547);
+  const chronic = G.generateVersion(3, 547, HISTORICAL_TEACHING_VERSION);
   assert.deepEqual(chronic.cases, ['apap', 'ptx']);
   const treated = E.create(chronic);
   runCare(treated, 3 * 3600);
@@ -789,7 +816,7 @@ if (require.main === module) {
   let pass = true;
 
   for (const m of MODS) {
-    const probe = E.create(G.generate(2, 7, [m.id]));
+    const probe = E.create(G.generate(Math.max(2, G.minimumDifficulty(m)), 7, [m.id]));
     let hintCount = 0;
     try { hintCount = global.MENTOR.hints(probe).length; } catch (e) { hintCount = -1; }
 
@@ -805,16 +832,19 @@ if (require.main === module) {
     /* 少数病理在 6 小时观察窗内「不处理也不会死」（低钠、甲减危象属于慢性恶化），
        对它们只要求不放任出院，不强制死亡比例 */
     const SLOW_DEATH = ['hyponatremia', 'myxedema'];
-    const needDeath = SLOW_DEATH.includes(m.id) ? 0 : 0.7;
+    // 专科病例包含有脉稳定型，留观期间强制死亡会扭曲自然病程。
+    const specialist = (m.since ?? 1) > HISTORICAL_TEACHING_VERSION && G.minimumDifficulty(m) === 6;
+    const needDeath = specialist || SLOW_DEATH.includes(m.id) ? 0 : 0.7;
+    const requiredHints = specialist ? 0 : 2; // 急诊首诊依靠主动取得证据。
     const ok = treatOk / SEEDS.length >= 0.9
             && noneBad === untreated.length
             && noneDead >= untreated.length * needDeath
             && lateCourseFailures.length === 0
-            && hintCount >= 2;
+            && hintCount >= requiredHints;
     if (!ok) pass = false;
 
     rows.push({
-      id: m.id, name: m.name, hintCount, needDeath,
+      id: m.id, name: m.name, hintCount, requiredHints, needDeath,
       treatOk, treatN: SEEDS.length,
       noneBad, noneDead, noneN: untreated.length,
       treatAvg: Math.round(treatRuns.reduce((s, r) => s + r.min, 0) / treatRuns.length),
@@ -867,7 +897,7 @@ if (require.main === module) {
         console.log(`  [院前降温后病程过轻] ${r.id} seed=${x.seed} → 未见预期的迟发肝损`);
       if (r.noneDead / r.noneN < r.needDeath)
         console.log(`  [致死率不足] ${r.id} 只死 ${r.noneDead}/${r.noneN}`);
-      if (r.hintCount < 2) console.log(`  [导师规则不足] ${r.id} 只有 ${r.hintCount} 条`);
+      if (r.hintCount < r.requiredHints) console.log(`  [导师规则不足] ${r.id} 只有 ${r.hintCount} 条`);
     }
   }
 

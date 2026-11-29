@@ -21,6 +21,10 @@ const FINANCE = root.LIFE_FINANCE || (typeof module !== 'undefined' && module.ex
 const ADVANCED = root.LIFE_ADVANCED_CARE || (typeof module !== 'undefined' && module.exports ? require('./advanced-care.js') : null);
 const PE_INTERVENTION = root.PE_INTERVENTION || (typeof module !== 'undefined' && module.exports ? require('./pe-intervention.js') : null);
 const EMERGENCY_CASES = root.EMERGENCY_CASES || (typeof module !== 'undefined' && module.exports ? require('./emergency-cases.js') : null);
+const CARDIAC_EMERGENCIES = root.CARDIAC_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./cardiac-emergencies.js') : null);
+const CORONARY_EMERGENCIES = root.CORONARY_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./coronary-emergencies.js') : null);
+const isArrest = CARDIAC_EMERGENCIES?.isArrest ?? (S => S.rhythm !== 'sinus');
+const hasPulse = S => !isArrest(S);
 const VASCULAR = root.VascularAccess || (typeof module !== 'undefined' && module.exports ? require('./vascular-access.js') : null);
 const { EXAMS, EXAM_GROUPS, TESTS, TEST_GROUPS } = DIAGNOSTICS;
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
@@ -547,6 +551,8 @@ function craniotomyAssessment(S) {
 
 const ACTIONS = {
   ...EMERGENCY_CASES?.actions({ setBleedingRate, resolveProcedure }),
+  ...CARDIAC_EMERGENCIES?.actions({ hasPulse, bp, restoreSinusRhythm, refreshCardiacCirculation, updateCirculation,
+    appendReport, allowsRiskyActions, deductActionScore }),
   delivery: {
     name: '启动分娩流程', cost: 1600,
     desc: '启动重度子痫前期的产科处置。模拟流程耗时 10 分钟，胎盘娩出后母体血管痉挛才开始缓解。',
@@ -581,6 +587,7 @@ const ACTIONS = {
     name: '急诊 PCI（冠脉再通）', cost: 2600,
     desc: '急性 ST 段抬高心梗的确定性治疗：开通罪犯血管、挽救濒死心肌。时间就是心肌。',
     apply: (S) => {
+      if (CORONARY_EMERGENCIES?.applyPci(S, resolveProcedure, ACTIONS.pci, appendReport)) return;
       if (S.reperfused) { S.log.push(['操作', '冠脉已再通，继续术后观察', 'info']); return; }
       if ((S.stemi || 0) > 0.1) {
         if (!resolveProcedure(S, 'pci', ACTIONS.pci.name, ACTIONS.pci.cost, 0.07).ok) return;
@@ -693,14 +700,14 @@ const ACTIONS = {
       if (!S.vent) { S.log.push(['操作', '当前未使用机械通气', 'info']); return; }
       const rr = S.spontaneousRr;
       const assessmentAge = S.t - S.respiratoryAssessmentAt;
-      if (!allowsRiskyActions(S) && (S.gcs < 13 || S.rhythm !== 'sinus' || S.map < 65 || !(assessmentAge >= 0 && assessmentAge <= 10) ||
+      if (!allowsRiskyActions(S) && (S.gcs < 13 || isArrest(S) || S.map < 65 || !(assessmentAge >= 0 && assessmentAge <= 10) ||
           !(rr >= 10 && rr <= 25) || (S.airwayResistance || 0) > 0.25 || !(S.spontaneousCO2 <= 55) ||
           roomAirSaturation(S, S.spontaneousCO2) < 92)) {
         S.log.push(['操作', '撤机评估：气道、自主通气、氧合或循环尚未恢复，继续支持', 'warn']);
         return;
       }
       S.vent = 0;
-      S.rr = S.rhythm === 'sinus' ? S.spontaneousRr ?? S.rr : 0;
+      S.rr = hasPulse(S) ? S.spontaneousRr ?? S.rr : 0;
       S.oxygenFlow = oxygenFlowForFraction(S, S.fio2);
       updateOxygenSupply(S);
       S.hadOxygenSupport = true;
@@ -714,7 +721,12 @@ const ACTIONS = {
     desc: '症状性心动过缓（心率 < 45 或伴低血压）时的确定性处理；阿托品只是过渡。',
     apply: (S) => {
       if (S.paced) { S.log.push(['操作', '起搏器工作中', 'warn']); return; }
-      if (S.rhythm === 'sinus' && (allowsRiskyActions(S) || S.hr < 48 || (S.hr < 60 && S.map < 65))) {
+      if (S.rhythm === 'complete_block') {
+        S.paced = 1;
+        S.pacingStartedAt = S.t;
+        refreshCardiacCirculation(S);
+        S.log.push(['操作', '临时起搏已启动，心室率 70 次/分。请查中央脉搏确认机械夺获。', 'good']);
+      } else if (S.rhythm === 'sinus' && (allowsRiskyActions(S) || S.hr < 48 || (S.hr < 60 && S.map < 65))) {
         S.paced = 1;
         S.log.push(['操作', '临时起搏器置入 → 心率托底 62 次/分', 'good']);
       } else {
@@ -789,14 +801,18 @@ const ACTIONS = {
     apply: (S) => {
       if (!S.running) { S.log.push(['操作', '当前病例已结束', 'warn']); return; }
       const manualOverride = allowsRiskyActions(S);
-      if (S.rhythm === 'vf' || manualOverride) {
-        if (S.t - (S.lastDefibrillationAt ?? -Infinity) < 10) {
+      const shockable = S.rhythm === 'vf' || S.rhythm === 'pulseless_vt';
+      if (shockable || manualOverride) {
+        if (S.t - Math.max(S.lastDefibrillationAt ?? -Infinity, S.lastCardioversionAt ?? -Infinity) < 10) {
           S.log.push(['操作', '除颤仪正在重新充电', 'warn']);
           return;
         }
         S.lastDefibrillationAt = S.t;
       }
-      if (S.rhythm === 'vf') {
+      if (S.rhythm === 'pulseless_vt' && (S._vfMin || 0) < 1) {
+        restoreSinusRhythm(S, S.preArrestSv || 55);
+        S.log.push(['操作', '电除颤 200 J → 恢复自主循环，请复评中央脉搏及血压。', 'good']);
+      } else if (shockable) {
         const early = Math.max(0, 1 - ((S._vfMin || 0) / 3.5));
         const timedEpinephrine = (S.pk || []).reduce((activity, order) => order.id === 'epi' && order.infusionMinutes
           ? activity + order.dose / 8 * infusionResponse(order, S.t) : activity, 0);
@@ -811,8 +827,8 @@ const ACTIONS = {
           S.log.push(['操作', '电除颤 200 J → 未成功，继续按压', 'warn']);
         }
       } else if (manualOverride) {
-        if (S.rhythm === 'asystole') {
-          deductActionScore(S, 5, '已释放非适应证电击 → 心静止持续', 'bad');
+        if (isArrest(S)) {
+          deductActionScore(S, 5, S.rhythm === 'asystole' ? '已释放非适应证电击 → 心静止持续' : '已释放非适应证电击 → 心脏骤停持续', 'bad');
           return;
         }
         S.inappropriateShockUntil = S.t + 120;
@@ -821,10 +837,10 @@ const ACTIONS = {
         if (S._vfRisk > VF_RISK_THRESHOLD) triggerVf(S);
         else updateCirculation(S);
         deductActionScore(S, 5, S.rhythm === 'vf' ? '已误用非同步电击 → 诱发室颤' : '已误用非同步电击 → 心肌收缩暂时减弱', 'bad');
-      } else if (S.rhythm === 'asystole') {
-        deductActionScore(S, 5, '电除颤 → 无效（心静止不能除颤）', 'bad');
+      } else if (isArrest(S)) {
+        deductActionScore(S, 5, S.rhythm === 'asystole' ? '电除颤 → 无效（心静止不能除颤）' : '电除颤 → 无效，当前为非可除颤节律', 'bad');
       } else {
-        deductActionScore(S, 3, '电除颤 → 非室颤心律，无适应证');
+        deductActionScore(S, 3, '电除颤 → 当前心律无非同步电击适应证');
       }
     },
   },
@@ -833,9 +849,9 @@ const ACTIONS = {
     desc: '提供一轮两分钟的按压灌注支持。保持气道通畅并评估通气。',
     apply: (S) => {
       if (!S.running) { S.log.push(['操作', '当前病例已结束', 'warn']); return; }
-      const unnecessary = S.rhythm === 'sinus' || circuitFlowVA(S) >= ECPR_FLOW;
+      const unnecessary = hasPulse(S) || circuitFlowVA(S) >= ECPR_FLOW;
       if (unnecessary && !allowsRiskyActions(S)) {
-        S.log.push(['操作', S.rhythm === 'sinus' ? '当前有自主循环，无胸外按压指征' : 'VA-ECMO 已建立足够流量，停止胸外按压', 'warn']);
+        S.log.push(['操作', hasPulse(S) ? '当前有自主循环，无胸外按压指征' : 'VA-ECMO 已建立足够流量，停止胸外按压', 'warn']);
         return;
       }
       if (S.cprUntil > S.t) {
@@ -846,7 +862,7 @@ const ACTIONS = {
       S.mapBoost = 25;
       S.cprUntil = S.t + CPR_ROUND_SECONDS;
       S.cprUnnecessary = unnecessary;
-      if (S.rhythm !== 'sinus') applyArrestPhysiology(S);
+      if (isArrest(S)) applyArrestPhysiology(S);
       if (unnecessary) {
         deductActionScore(S, 5, '已开始无指征按压，有胸壁损伤风险', 'bad');
       } else S.log.push(['操作', '开始胸外按压', 'good']);
@@ -1333,7 +1349,7 @@ function trackRoomAirObservation(S) {
   if (supported) S.hadOxygenSupport = true;
   if (!S.hadOxygenSupport) return;
   const inadequateVentilation = ADVANCED.hadEcmo(S) && (S.spontaneousCO2 > 55 || S.paco2 > 55);
-  if (S.rhythm !== 'sinus' || supported || inadequateVentilation || !(S.spo2 >= 94 && roomAirSaturation(S) >= 94)) {
+  if (isArrest(S) || supported || inadequateVentilation || !(S.spo2 >= 94 && roomAirSaturation(S) >= 94)) {
     S.roomAirStableSince = null;
   } else S.roomAirStableSince ??= S.t;
 }
@@ -1766,7 +1782,7 @@ function bolusEffectModifier(order, elapsed, lag, ke) {
 }
 
 function recordProcedureStimulus(S, procedure) {
-  if (S.rhythm !== 'sinus') return;
+  if (isArrest(S)) return;
   let ketamine = 0, opioid = 0;
   for (const p of S.pk || []) {
     const sub = root.SUBSTANCES?.byId(p.id);
@@ -1848,7 +1864,7 @@ function markCirculatorySupport(S) {
 }
 
 function circulationStable(S, pressure) {
-  return S.rhythm === 'sinus' && pressure.sys >= CIRCULATION_MIN_SYSTOLIC && pressure.map >= CIRCULATION_MIN_MAP;
+  return hasPulse(S) && pressure.sys >= CIRCULATION_MIN_SYSTOLIC && pressure.map >= CIRCULATION_MIN_MAP;
 }
 
 function activeCirculationSupport(S) {
@@ -1877,7 +1893,7 @@ function aorticBypassIndicated(S) {
 
 function aorticPerfusionStable(S) {
   const pressure = bp(S);
-  return circulationStable(S, pressure) && pressure.sys <= 160 && S.hr >= 50 && S.hr <= 110 && S.spo2 >= 92;
+  return S.rhythm === 'sinus' && circulationStable(S, pressure) && pressure.sys <= 160 && S.hr >= 50 && S.hr <= 110 && S.spo2 >= 92;
 }
 
 function aorticBypassReady(S) {
@@ -1948,7 +1964,7 @@ function ttmStartBlocker(S) {
   if (ADVANCED.active(S, 'ttm')) return `${ADVANCED.DEVICES.ttm.name} 已启用`;
   if (!Number.isFinite(S.temp)) return '需先取得核心体温读数';
   if (ADVANCED.temperatureDevice(S)) return '本床已有设备控温或正在复温';
-  const indicated = S.rhythm === 'sinus' && (S.roscAt != null || S.arrests > 0) && S.gcs <= 8;
+  const indicated = hasPulse(S) && (S.roscAt != null || S.arrests > 0) && S.gcs <= 8;
   return indicated || allowsRiskyActions(S) ? '' : '适用于心脏骤停复苏后仍昏迷的患者';
 }
 
@@ -2194,6 +2210,7 @@ function give(S, drugId, dose, route, bill = true) {
         S.lastNaloxoneAt = S.t;
         S.log.push([fmt(S.t), '纳洛酮拮抗阿片作用', 'good']);
       }
+      CARDIAC_EMERGENCIES?.medication(S, s.id, d, { restoreSinusRhythm, refreshCardiacCirculation, fmt, deductActionScore });
       if (S.lastGiven !== undefined) S.lastGiven = s.id;
       return d;
     }
@@ -2460,7 +2477,7 @@ function advancePhysiology(S, dtSec) {
   advanceCompressions(S, dtSec);
   const rhythmAtStepStart = S.rhythm;
   const inAsystole = rhythmAtStepStart === 'asystole';
-  if (rhythmAtStepStart !== 'sinus') applyArrestPhysiology(S);
+  if (isArrest(S)) applyArrestPhysiology(S);
   const pleuralLoad = clamp(S.tensionPTX || 0, 0, 1);
   const thyroidDepression = clamp(S.myxedemaSeverity || 0, 0, 1);
   const previousTime = S.t;
@@ -2647,7 +2664,7 @@ function advancePhysiology(S, dtSec) {
     }
   }
   // 静滴首剂可触发室颤，后续生命体征按给药后的节律计算。
-  const inArrest = S.rhythm !== 'sinus';
+  const inArrest = isArrest(S);
   if (S.tca > 0 && !S.tags.includes('tca')) S.tca *= Math.exp(-dtMin / 30);
   applyAdverseEffects(S, adverseExposures, drugMod, dtMin);
   /* 药物相互作用：体征随当前重叠浓度变化，其他效应按每段重叠暴露累计并封顶。 */
@@ -2736,7 +2753,8 @@ function advancePhysiology(S, dtSec) {
 
   /* ---------- 3. 血压（先用上一拍的状态，供灌注判定） ---------- */
   /* 心包填塞 / 张力性气胸都会抬高中心静脉压——这是「颈静脉怒张」的量化来源 */
-  S.cvp = (S.cvp0 == null ? 4 : S.cvp0) + 10 * (S.tamponade || 0) + 4 * (S.tensionPTX || 0);
+  S.cvp = (S.cvp0 == null ? 4 : S.cvp0) + 10 * (S.tamponade || 0) + 4 * (S.tensionPTX || 0)
+    + (CORONARY_EMERGENCIES?.rightAtrialPressureOffset(S) ?? 0);
   const mapNow = computeMap(S);
   S.map = Math.round(mapNow);
 
@@ -2911,14 +2929,9 @@ function advancePhysiology(S, dtSec) {
       * (1 - 0.30 * (S.hepatotox || 0))
        * (1 - 0.62 * (S.stemi || 0))                 // 心梗：坏死心肌不收缩
        * (1 - 0.18 * clamp(((S.inappropriateShockUntil || 0) - S.t) / 120, 0, 1)), 0.10, 1.15);
-  /* 衰竭心肌对后负荷敏感：降低后负荷能提高每搏量（肺水肿"扩血管改善 CO"的机制） */
-  const failing = clamp((0.85 - (S.contractility == null ? 0.92 : S.contractility)) / 0.45, 0, 1);
-  const afterloadF = clamp(1 - 0.025 * failing * Math.max(0, S.svr - 15), 0.30, 1.08);
-  /* 右心后负荷（肺血管阻力）→ 左室前负荷下降（替代旧 PE 模块的 svr 上限钳制） */
-  const rvF = clamp(1 - 0.075 * Math.max(0, (S.pvr || 1.8) - 2.0), 0.20, 1);
-  const fillF = clamp(1 - 0.10 * Math.max(0, S.hr - 105) / 45, 0.80, 1);
-  const nativeSv = clamp(72 * preload * S.cEff * afterloadF * rvF * fillF
-                         * (1 + (S.mod.sv || 0) / 100), 8, 135);
+  const cardiacRate = CARDIAC_EMERGENCIES?.rate(S);
+  if (!inArrest && cardiacRate != null) S.hr = cardiacRate;
+  const nativeSv = nativeStrokeVolume(S, preload);
   if (!inArrest) S.sv = nativeSv;
 
   /* 代偿储备：长期低灌注耗尽交感代偿（v0.2 已加，保留） */
@@ -2937,7 +2950,7 @@ function advancePhysiology(S, dtSec) {
   const hrTarget = clamp(78 + symp * 32 + 14 * stimulus + (S.hrDrive || 0) - 47 * (S.digoxinLoad || 0) + (S.mod.hr || 0) + toxHr + envHr + wdHr
                          - 55 * (S.cholinergic || 0) + clamp((S.temp - 37) * 8, 0, 26) + kHr - 32 * thyroidDepression
                           - 5 * coolingDepth - clamp(((S.icp || 0) - 0.60) * 70, 0, 40) + (S.flushHr || 0), 28, 200);
-  if (!inArrest) {
+  if (!inArrest && cardiacRate == null) {
     const hrGo = S.paced ? Math.max(hrTarget, 62) : hrTarget;
     S.hr = lerp(S.hr, hrGo, clamp(0.55 * dtMin, 0, 1));
   }
@@ -3149,6 +3162,7 @@ function advancePhysiology(S, dtSec) {
   /* ---------- 17. 心律 ---------- */
   if (S.rhythm === rhythmAtStepStart) evaluateRhythm(S, dtMin);
   if (inAsystole) evaluateAsystole(S, dtMin, nativeSv, arrestEpinephrine);
+  CARDIAC_EMERGENCIES?.advance(S, dtSec, { bp, drugActivity, restoreSinusRhythm, triggerPulselessVt, refreshCardiacCirculation, fmt });
   ADVANCED.monitor(S);
   if (temperatureDevice === 'aorticBypass') ADVANCED.trackAorticStability(S, aorticPerfusionStable(S));
 
@@ -3160,13 +3174,13 @@ function advancePhysiology(S, dtSec) {
   ins.acid         += Math.max(0, 6.98 - S.ph) * dtMin;
   /* 高碳酸血症从 60 mmHg 起算（原来只在 85 以上才算，阿片中毒永远等不到） */
   ins.hypercapnia  += clamp((S.paco2 - 60) / 30, 0, 2) * dtMin;
-  ins.shock        += S.rhythm === 'sinus' ? clamp((68 - S.map) / 12, 0, 2.5) * dtMin : 0;
+  ins.shock        += hasPulse(S) ? clamp((68 - S.map) / 12, 0, 2.5) * dtMin : 0;
   ins.hyperthermia += Math.max(0, S.temp - 40.2) * dtMin;
   ins.hypogly      += Math.max(0, 2.2 - S.glu) * dtMin;
   ins.dysoxia      += Math.pow(S.coHb || 0, 2) * 1.2 * dtMin;   // CO 中毒：按碳氧血红蛋白平方累积（累积暴露）
   ins.icp          += Math.max(0, (S.icp || 0) - 0.55) * dtMin;
   ins.hyperosmol   += ((S.glu || 0) > 35 && (S.gcs || 15) <= 9) ? dtMin * 0.5 : 0;   // 高渗性昏迷
-  if (S.rhythm === 'sinus' && S.map < 30) S.severeHypotensionSince ??= S.t;
+  if (hasPulse(S) && S.map < 30) S.severeHypotensionSince ??= S.t;
   else S.severeHypotensionSince = null;
 
   /* 暴发性肝衰竭：肝损到顶 + 凝血崩溃，即使血压还撑得住也会死 */
@@ -3175,7 +3189,7 @@ function advancePhysiology(S, dtSec) {
   if (!S.death && S._liverMin > 30) endCase(S, 'death', '暴发性肝衰竭');
 
   if (!S.death) {
-    const arrestFatal = S.rhythm !== 'sinus' && (ins.dysoxia > 12 || (S.rhythm === 'asystole' && S.asystoleInsult > 4));
+    const arrestFatal = isArrest(S) && (ins.dysoxia > 12 || (S.rhythm === 'asystole' && S.asystoleInsult > 4));
     if (arrestFatal) endCase(S, 'death', '心脏骤停，复苏失败');
     else if (ins.shock > 30 || (S.severeHypotensionSince != null && S.t - S.severeHypotensionSince >= 60)) {
       /* 同样的"持续低灌注"，按病因给出死因，便于教学复盘 */
@@ -3227,11 +3241,11 @@ function stopCompressions(S) {
 
 function advanceCompressions(S, seconds) {
   const adequateCircuit = circuitFlowVA(S) >= ECPR_FLOW;
-  if (!S.cprUnnecessary && (S.rhythm === 'sinus' || adequateCircuit) && S.cprUntil != null) {
+  if (!S.cprUnnecessary && (hasPulse(S) || adequateCircuit) && S.cprUntil != null) {
     stopCompressions(S);
   } else if (S.cprUntil != null) {
     const activeSeconds = clamp(S.cprUntil - S.t, 0, seconds);
-    if (S.cprUnnecessary && (S.rhythm === 'sinus' || adequateCircuit)) {
+    if (S.cprUnnecessary && (hasPulse(S) || adequateCircuit)) {
       S.cprTrauma = clamp((S.cprTrauma || 0) + activeSeconds * 0.0025, 0, 1);
     }
     if (S.cprUntil <= S.t + seconds + 1e-7) stopCompressions(S);
@@ -3241,8 +3255,20 @@ function advanceCompressions(S, seconds) {
   }
 }
 
+function nativeStrokeVolume(S, preload) {
+  const failing = clamp((0.85 - (S.contractility ?? 0.92)) / 0.45, 0, 1);
+  const afterload = clamp(1 - 0.025 * failing * Math.max(0, S.svr - 15), 0.30, 1.08);
+  const pulmonaryResistance = clamp(1 - 0.075 * Math.max(0, (S.pvr || 1.8) - 2.0), 0.20, 1);
+  const filling = clamp(1 - 0.10 * Math.max(0, S.hr - 105) / 45, 0.80, 1);
+  const rhythmFilling = CARDIAC_EMERGENCIES?.ventricularFilling(S) ?? 1;
+  const rightVentricularFilling = S.rvInfarct ? CORONARY_EMERGENCIES?.rvFillingFactor(S,
+    Math.max(drugActivity(S, 'nitroglycerin'), pumpEffect(S, 'nitroglycerin'))) ?? 1 : 1;
+  return clamp(72 * preload * S.cEff * afterload * pulmonaryResistance * filling * rhythmFilling * rightVentricularFilling
+    * (1 + (S.mod.sv || 0) / 100), 8, 135);
+}
+
 function nativeCardiacOutput(S) {
-  return S.rhythm === 'sinus' ? S.hr * S.sv / 1000 : 0;
+  return hasPulse(S) ? S.hr * S.sv / 1000 : 0;
 }
 
 function circuitFlowVA(S) {
@@ -3251,7 +3277,7 @@ function circuitFlowVA(S) {
 }
 
 function pulmonaryFlow(S, vaFlow) {
-  if (S.rhythm === 'sinus') return nativeCardiacOutput(S);
+  if (hasPulse(S)) return nativeCardiacOutput(S);
   // Once VA-ECMO supplies adequate flow, chest compressions no longer add effective flow.
   const compressionQuality = clamp((S.mapBoost || 0) / 25, 0, 1);
   const preload = clamp((S.vol - 1.5) / 2.5, 0.15, 1);
@@ -3273,7 +3299,7 @@ function ecmoGasExchangeFraction(S) {
 
 function computeMap(S) {
   const co = cardiacOutput(S);
-  const map = co * S.svr + (S.rhythm === 'sinus' ? S.cvp : 0);
+  const map = co * S.svr + (hasPulse(S) ? S.cvp : 0);
   return clamp(map, 0, 220);
 }
 
@@ -3286,7 +3312,7 @@ function updateCirculation(S) {
 function applyArrestPhysiology(S) {
   if (S.sv > 0) S.preArrestSv = S.sv;
   if (S.rhythm === 'asystole' && S.asystoleAt == null) S.asystoleAt = S.t;
-  S.hr = 0;
+  S.hr = S.rhythm === 'pulseless_vt' ? (CARDIAC_EMERGENCIES?.rate(S) ?? 190) : 0;
   S.sv = 0;
   S.gcs = 3;
   S.spontaneousRr = 0;
@@ -3297,13 +3323,38 @@ function applyArrestPhysiology(S) {
 }
 
 function restoreSinusRhythm(S, sv) {
+  const priorRhythm = S.rhythm;
+  const arrest = isArrest(S);
   S.rhythm = 'sinus';
   S.hr = 96;
   S.sv = sv;
-  S.roscAt = S.t;
+  if (arrest) S.roscAt = S.t;
+  if (priorRhythm === 'monomorphic_vt' || (arrest && S.tags.includes('monomorphicVt'))) S.vtTerminatedAt = S.t;
+  if (priorRhythm === 'pulseless_vt' && !S.vent) S.rr = 12;
+  S.adenosineBlockUntil = null;
+  S.vagalSlowUntil = null;
   S._vfRisk = 0;
   stopCompressions(S);
   updateCirculation(S);
+}
+
+function refreshCardiacCirculation(S) {
+  const rate = CARDIAC_EMERGENCIES?.rate(S);
+  if (rate == null || isArrest(S)) return;
+  S.hr = rate;
+  const preload = clamp((S.vol - 1.7 - 1.1 * (S.tensionPTX || 0) - 1.7 * (S.tamponade || 0)) / 2.7, 0.10, 1.30);
+  S.sv = nativeStrokeVolume(S, preload);
+  updateCirculation(S);
+}
+
+function triggerPulselessVt(S) {
+  S.rhythm = 'pulseless_vt';
+  S._vfMin = 0;
+  S.arrests = (S.arrests || 0) + 1;
+  applyArrestPhysiology(S);
+  // 室速期间每搏输出已很低，复律后恢复到较高的每搏量。
+  S.preArrestSv = Math.max(55, S.preArrestSv || 0);
+  note(S, 'pulseless_vt', '宽 QRS 心动过速持续，患者失去意识且无正常呼吸；立即复评中央脉搏。', 'crit');
 }
 
 function evaluateAsystole(S, dtMin, nativeSv, epinephrine) {
@@ -3340,7 +3391,7 @@ function restoreCardiorespiratory(S, saved) {
     updateOxygenation(S, Number.isFinite(saved.svo2) ? saved.svo2 : null);
     if (roomAirSaturation(S) < 94) S.roomAirStableSince = null;
   }
-  if (S.rhythm !== 'sinus') applyArrestPhysiology(S);
+  if (isArrest(S)) applyArrestPhysiology(S);
   else if (oldOxygenModel) updateCirculation(S);
   if (S.tags.includes('ptx') && saved.chestTubePlaced == null &&
       S.log.some(([, text]) => text === '胸腔闭式引流完成 → 气胸解除')) {
@@ -3357,12 +3408,12 @@ function restoreCardiorespiratory(S, saved) {
 }
 
 function pulseOximetry(S) {
-  return S.rhythm === 'sinus' ? Math.round(S.spo2) : null;
+  return hasPulse(S) ? Math.round(S.spo2) : null;
 }
 
 function bp(S) {
   const map = computeMap(S);
-  if (S.rhythm !== 'sinus') {
+  if (isArrest(S)) {
     const pressure = Math.round(map);
     return { sys: pressure, dia: pressure, map: pressure };
   }
@@ -3374,7 +3425,7 @@ const VF_RISK_THRESHOLD = 1.15;
 const VF_RISK_RECOVERY_RATE = Math.LN2 / 15;
 
 function evaluateRhythm(S, dtMin) {
-  if (S.rhythm === 'sinus') {
+  if (hasPulse(S)) {
     let riskPerMinute = ADVANCED.temperatureDevice(S) === 'aorticBypass' ? 0 : 0.1 * Math.max(0, 30 - S.temp);
     if (S.k > 7.4) {
       if (S.t < S.caProtectUntil) note(S, 'ca-protect', '钙剂保护中：血钾 ' + r1(S.k) + '，暂未发生恶性心律失常');
@@ -3389,19 +3440,20 @@ function evaluateRhythm(S, dtMin) {
     const recovery = -Math.expm1(-VF_RISK_RECOVERY_RATE * dtMin);
     S._vfRisk = (S._vfRisk || 0) * (1 - recovery) + riskPerMinute * recovery / VF_RISK_RECOVERY_RATE;
     if (S._vfRisk > VF_RISK_THRESHOLD) triggerVf(S);
-  } else if (S.rhythm === 'vf') {
+  } else if (S.rhythm === 'vf' || S.rhythm === 'pulseless_vt') {
+    const previousRhythm = S.rhythm;
     const perfusion = clamp(S.map / 60, 0, 1) * clamp(S.do2 / S.do2Crit, 0, 1);
     S._vfMin = (S._vfMin || 0) + dtMin * (1 - 0.90 * perfusion);
     if (S._vfMin > 3.5) {
       S.rhythm = 'asystole'; S.asystoleAt = S.t;
       S.asystoleInsult = 0; S.roscMin = 0;
-      note(S, 'asystole', '室颤退化为心静止', 'bad');
+      note(S, 'asystole', previousRhythm === 'vf' ? '室颤退化为心静止' : '无脉性室速退化为心静止', 'bad');
     }
   }
 }
 
 function triggerVf(S, message = '室颤！立即除颤') {
-  if (S.rhythm !== 'sinus') return;
+  if (isArrest(S)) return;
   S.rhythm = 'vf'; S._vfMin = 0; S._vfRisk = 0; S.arrests = (S.arrests || 0) + 1;
   if (!S.cprUnnecessary) stopCompressions(S);
   applyArrestPhysiology(S);
@@ -3409,7 +3461,7 @@ function triggerVf(S, message = '室颤！立即除颤') {
 }
 
 function note(S, id, msg, lvl) {
-  const monitorEvent = id === 'vf' || id === 'asystole' || id === 'rosc';
+  const monitorEvent = id === 'vf' || id === 'asystole' || id === 'rosc' || id === 'pulseless_vt';
   if (!monitorEvent && S.events.some(e => e.id === id && S.t - e.t < 600)) return;
   S.events.push({ id, t: S.t, msg, lvl: lvl || 'info' });
   S.log.push([fmt(S.t), msg, lvl === 'crit' || lvl === 'bad' ? 'bad' : 'warn', S.t, null, monitorEvent]);
@@ -3465,7 +3517,7 @@ function assessCirculationObservation(S, pressure) {
   }
   if (!circulationStable(S, pressure)) {
     return { phase: 'unstable', remainingSeconds: CIRCULATION_OBSERVATION,
-      reason: `撤除循环支持后，需窦性心律、收缩压 ≥${CIRCULATION_MIN_SYSTOLIC} mmHg 且平均动脉压 ≥${CIRCULATION_MIN_MAP} mmHg。当前 ${pressure.sys}/${pressure.dia} mmHg，平均动脉压 ${pressure.map} mmHg，达标后重新观察 ${minutes} 分钟` };
+      reason: `撤除循环支持后，需有自主循环、收缩压 ≥${CIRCULATION_MIN_SYSTOLIC} mmHg 且平均动脉压 ≥${CIRCULATION_MIN_MAP} mmHg。当前 ${pressure.sys}/${pressure.dia} mmHg，平均动脉压 ${pressure.map} mmHg，达标后重新观察 ${minutes} 分钟` };
   }
   // 0.2 秒的模拟步长可能在观察窗口的边界留下舍入误差。
   const elapsed = Math.max(0, S.t - (S.circulationStableSince ?? S.t));
@@ -3540,14 +3592,14 @@ function dischargeCheck(S) {
   }
   for (const reason of ADVANCED.dischargeBlockers(S)) add(reason, true);
   if (PE_INTERVENTION.active(S)) add('肺动脉导管取栓进行中', true);
-  if (S.rhythm !== 'sinus') add('心律异常', true);
+  if (S.rhythm !== 'sinus' && !CARDIAC_EMERGENCIES?.hasControlledRhythm(S)) add('心律异常', true);
   if (b.sys < CIRCULATION_MIN_SYSTOLIC) add(`收缩压 ${b.sys}`, b.sys < 80 || b.map < CIRCULATION_MIN_MAP);
   const minHr = S.cas?.minDischargeHR ?? 50;
   const heartRateTarget = `${minHr}–119 次/分`;
   const hr = Math.round(S.hr);
   if (!Number.isFinite(S.hr)) bad.push('需复测心率');
   else if (hr < minHr || hr >= 120) add(`心率 ${hr} 次/分，出院目标 ${heartRateTarget}`, hr < 45 || hr > 130);
-  if (!Number.isFinite(S.spo2) || S.rhythm !== 'sinus') bad.push('需确认室内空气下 SpO₂ ≥94%');
+  if (!Number.isFinite(S.spo2) || isArrest(S)) bad.push('需确认室内空气下 SpO₂ ≥94%');
   else if (S.spo2 < 94) add(`SpO₂ ${S.spo2.toFixed(1)}%，出院目标为室内空气下 ≥94%`, S.spo2 < 90);
   if (S.vent) add('仍需机械通气', true);
   else if (S.fio2 > 0.21 || S.o2) {
@@ -3646,7 +3698,8 @@ function signDischarge(S) {
   if (S.death || S.discharged) return null;
   const { ok, reasons, majorReasons } = dischargeCheck(S);
   const status = ok ? 'normal' : majorReasons.length ? 'failed' : 'penalized';
-  const outcome = { status, t: S.t, reasons, majorReasons };
+  const disposition = status === 'normal' ? S.cardiologyDisposition : null;
+  const outcome = { status, t: S.t, reasons, majorReasons, ...(disposition ? { disposition } : {}) };
   endCase(S, 'discharge', null, outcome);
   return outcome;
 }
@@ -3669,7 +3722,8 @@ const CONDITION_REVIEW_METRICS = [
   { key: 'k', label: '血钾', unit: 'mmol/L', read: S => S.k, precision: 1, delta: 0.5,
     thresholds: [DISCHARGE_K_MIN, DISCHARGE_K_MAX + 0.1], edgeDelta: 0.2 },
 ];
-const CONDITION_REVIEW_RHYTHMS = { sinus: '窦性心律', vf: '心室颤动', asystole: '心静止' };
+const CONDITION_REVIEW_RHYTHMS = { sinus: '窦性心律', vf: '心室颤动', asystole: '心静止', pea: '无脉电活动',
+  ...CARDIAC_EMERGENCIES?.RHYTHM_LABELS };
 const CONDITION_REVIEW_BLEEDING_SITES = [
   ['bleed', '上消化道出血'], ['trauma', '创伤出血'], ['ectopic', '盆腔出血'], ['spleen', '脾脏出血'],
 ];
@@ -3689,9 +3743,9 @@ function conditionReviewBaseline(S) {
 }
 
 function conditionReviewChange(S, baseline) {
-  if (S.rhythm !== baseline.rhythm) {
-    return `心律 ${CONDITION_REVIEW_RHYTHMS[baseline.rhythm] ?? '未记录'} → ${CONDITION_REVIEW_RHYTHMS[S.rhythm] ?? '未记录'}`;
-  }
+  const previousRhythm = CONDITION_REVIEW_RHYTHMS[baseline.rhythm];
+  const currentRhythm = CONDITION_REVIEW_RHYTHMS[S.rhythm];
+  if (previousRhythm !== currentRhythm) return `心律 ${previousRhythm ?? '未记录'} → ${currentRhythm ?? '未记录'}`;
   const convulsions = convulsionSigns(S);
   if (convulsions !== baseline.convulsions) {
     return `抽搐征象 ${baseline.convulsions ?? '未见抽搐'} → ${convulsions ?? '未见抽搐'}`;
@@ -3775,7 +3829,7 @@ function examine(S, type) {
   }
   const generator = root.CASEGEN || (typeof module !== 'undefined' && module.exports ? require('./generator.js') : null);
   const report = appendReport(S, { type, kind: 'exam', name: EXAMS[type].name,
-    ...DIAGNOSTICS.bedside(S, type, { bp, convulsionSigns, vascularTone: generator?.vascularTone }),
+    ...DIAGNOSTICS.bedside(S, type, { bp, hasPulse, convulsionSigns, vascularTone: generator?.vascularTone }),
     sampledAt: S.t, reportedAt: S.t });
   S.log.push([fmt(S.t), `${report.name} · 已记录查体`, 'info', S.t, report.id]);
   return report;
@@ -3803,7 +3857,8 @@ function chestXrayFindings(S) {
   else if (S.tensionPTX >= 0.20) pleuralFindings = '左侧胸腔积气，左肺部分受压。';
   else if (S.tensionPTX > 0) pleuralFindings = '左侧少量胸腔积气。';
   /* 当前感染性休克模块的已建模感染源在肺部。 */
-  const parenchymalFindings = S.tags?.includes('sepsis') && pulmonaryInfiltrate(S) >= 0.35
+  const lungInfectionCase = S.tags?.includes('sepsis') || S.afTrigger === 'infection';
+  const parenchymalFindings = lungInfectionCase && pulmonaryInfiltrate(S) >= 0.35
     ? '肺野可见局灶斑片状实变影，需结合感染线索。' : '未见明确局灶实变影。';
   return lungWaterFindings(S.lungWater) + pleuralFindings + parenchymalFindings;
 }
@@ -3850,12 +3905,8 @@ function testSample(S, id) {
     sample.wbc = Number.isFinite(S.wbc) ? r1(S.wbc) : null;
     sample.plt = Number.isFinite(S.plt) ? Math.round(S.plt) : null;
   }
-  if (id === 'ecg') {
-    sample.longQt = !!S.traits?.some(t => t.id === 'long_qt');
-    Object.assign(sample, { stemi: S.stemi || 0, qrsWide: S.qrsWide || 0, tca: S.tca || 0, digoxin: S.digoxinLoad || 0 });
-  }
   const test = TESTS[id];
-  const rows = id === 'ecg' ? DIAGNOSTICS.ecgRows(sample) : test.group === 'imaging'
+  const rows = test.reportKind === 'ecg' ? DIAGNOSTICS.ecgSample(S, id, sample) : test.group === 'imaging'
     ? DIAGNOSTICS.imagingRows(S, id, sample) : DIAGNOSTICS.targetedSample(S, id, sample, { acetaminophenExposure, heparinActivity, coagulation });
   return { t: S.t, s: sample, name: test.name, fields: test.fields, rows };
 }
@@ -3889,9 +3940,9 @@ function archiveXray(S, report) {
 
 function archiveTest(S, type, sample) {
   const test = TESTS[type];
-  const kind = type === 'ecg' ? 'ecg' : test.group === 'imaging' ? 'imaging' : 'lab';
+  const kind = test.reportKind ?? (test.group === 'imaging' ? 'imaging' : 'lab');
   const fields = Array.isArray(sample.fields) ? sample.fields.filter(field => test.fields.includes(field)) : test.fields;
-  const rows = sample.rows ?? (type === 'ecg' ? DIAGNOSTICS.ecgRows(sample.s) : DIAGNOSTICS.labRows(type, sample.s, fields));
+  const rows = sample.rows ?? (kind === 'ecg' ? DIAGNOSTICS.ecgRows(sample.s, type) : DIAGNOSTICS.labRows(type, sample.s, fields));
   const values = {};
   for (const field of fields) {
     if (Number.isFinite(sample.s[field])) values[field] = sample.s[field];
@@ -4115,7 +4166,7 @@ function finalScore(S) {
 }
 
 const API = {
-  MENTOR_DEDUCTION_POINTS,
+  MENTOR_DEDUCTION_POINTS, hasPulse, isArrest,
   setIdentity(p) { IDENTITY = p || null; }, CASES, DRUGS, ACTIONS, TESTS, DELIVERY_DURATION, create, restorePatient, tick, give, acetaminophenExposure, setEnv, finalScore, scoreBreakdown, bp, snapshot,
               orderMedication, accessState, accessOptions, startAccess, accessRemaining,
               REALISM_BONUS, ventilatorSettings, setVentilatorSettings, setVentilatorFlow, oxygenSettings, setOxygenFlow,

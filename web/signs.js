@@ -60,7 +60,7 @@ function snapshot(S) {
   }
   return {
     hr: Math.round(num(S.hr) || 0), sys: sys || 0, dia: dia || 0, map: map || 0,
-    rr: Math.round(num(S.rr) || 0), spo2: S.rhythm && S.rhythm !== 'sinus' ? null : num(S.spo2),
+    rr: Math.round(num(S.rr) || 0), spo2: root.CARDIAC_EMERGENCIES?.isArrest(S) ? null : num(S.spo2),
     temp: num(S.temp), gcs: Math.round(num(S.gcs) || 0),
     k: Math.round((num(S.k) || 0) * 10) / 10, na: Math.round(num(S.na) || 0),
     ca: Math.round((num(S.ca) || 0) * 100) / 100,

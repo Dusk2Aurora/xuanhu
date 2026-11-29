@@ -264,7 +264,7 @@ function playMonitorAlarm(kind, patient, bedIndex) {
     amp.gain.linearRampToValueAtTime(0.05, start + 0.035);
     osc.start(start);
   } else {
-    const high = kind === 'vf';
+    const high = kind === 'shockable';
     osc.type = 'triangle';
     osc.frequency.value = high ? 980 : 600;
     const count = high ? 3 : 2, spacing = high ? 0.20 : 0.27, duration = high ? 0.10 : 0.14;
@@ -319,7 +319,7 @@ const S = {
     }
   },
 
-  alarm(patient, bedIndex) { playMonitorAlarm('vf', patient, bedIndex); },
+  alarm(patient, bedIndex) { playMonitorAlarm('shockable', patient, bedIndex); },
   flatline(patient, bedIndex) { playMonitorAlarm('flatline', patient, bedIndex); },
   flatlinePlaying(patient) { return monitorAlarms.get(patient)?.kind === 'flatline'; },
   critical(patient, bedIndex) { playMonitorAlarm('warning', patient, bedIndex); },

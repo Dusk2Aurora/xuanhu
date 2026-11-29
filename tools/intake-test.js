@@ -11,10 +11,40 @@ function discover(S, chart) {
   return I.view(S).known;
 }
 
+{
+  const ids = new Set(['aorticDissection','aorticDissectionB','mtxDelayed','digoxinTox','warfarinBleed',
+    'dabigatranBleed','fibrinogenBleed','thyroid','myxedema','tca','atrialFibrillationRvr','avnrt',
+    'completeHeartBlock','monomorphicVt','nstemi','inferiorRvMi']);
+  assert.deepEqual(new Set(G.MODULES.filter(m => G.minimumDifficulty(m) === 6).map(m => m.id)), ids);
+  const newIds = new Set(G.MODULES.filter(m => m.since === 9).map(m => m.id));
+  const seen = new Set();
+  for (const id of ids) {
+    assert.throws(() => G.generate(5, 2, [id]), /难度 6/);
+    if (!newIds.has(id)) assert.deepEqual(G.generateVersion(5, 2, 8, [id]).cases, [id]);
+  }
+  for (let difficulty = 1; difficulty <= 6; difficulty++) {
+    for (let seed = 0; seed < 2048; seed++) {
+      const current = G.generate(difficulty, seed);
+      const old = G.generateVersion(difficulty, seed, 8);
+      assert.ok(old.cases.every(id => !newIds.has(id)));
+      for (const id of current.cases.filter(id => ids.has(id))) {
+        assert.equal(difficulty, 6);
+        seen.add(id);
+      }
+      if (current.cases.some(id => newIds.has(id))) assert.equal(current.cases.length, 1);
+      else if (difficulty === 6 || old.cases.every(id => !ids.has(id))) {
+        assert.deepEqual(current.cases, old.cases);
+        assert.deepEqual(current.patient, old.patient);
+      }
+    }
+  }
+  assert.deepEqual(seen, ids);
+}
+
 for (const module of G.MODULES) {
   for (const seed of [1, 42, 170, 457]) {
     let previousCount = Infinity;
-    for (let difficulty = 1; difficulty <= 6; difficulty++) {
+    for (let difficulty = G.minimumDifficulty(module); difficulty <= 6; difficulty++) {
       const S = E.create(G.generate(difficulty, seed, [module.id]));
       const chart = I.view(S);
       assert.equal(chart.difficulty, difficulty);
@@ -38,6 +68,10 @@ for (const seed of [...Array.from({ length: 64 }, (_, index) => index + 1), 915]
   const sixth = G.generate(6, seed);
   assert.equal(sixth.init.diff, 6);
   assert.equal(sixth.diff, 6);
+  if (sixth.cases.some(id => G.minimumDifficulty(G.MODULES.find(m => m.id === id)) === 6)) {
+    assert.ok(fifth.cases.every(id => G.minimumDifficulty(G.MODULES.find(m => m.id === id)) < 6));
+    continue;
+  }
   assert.deepEqual(sixth.init, { ...fifth.init, diff: 6 });
   assert.deepEqual(sixth.cases, fifth.cases);
   assert.deepEqual(sixth.patient, fifth.patient);

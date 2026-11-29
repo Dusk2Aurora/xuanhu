@@ -13,10 +13,21 @@
 (function (root) {
 'use strict';
 const clamp = (x,a,b)=>Math.min(b,Math.max(a,x));
-const VERSION = 8;
+const VERSION = 9;
 const HEATSTROKE_COURSE_VERSION = 8;
 const CASE_FREQUENCY_VERSION = 8;
 const EMERGENCY_CASES = root.EMERGENCY_CASES || (typeof module !== 'undefined' && module.exports ? require('./emergency-cases.js') : null);
+const CARDIAC_EMERGENCIES = root.CARDIAC_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./cardiac-emergencies.js') : null);
+const CORONARY_EMERGENCIES = root.CORONARY_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./coronary-emergencies.js') : null);
+const specialistCases = [...CARDIAC_EMERGENCIES.modules, ...CORONARY_EMERGENCIES.modules];
+const advancedCaseIds = new Set([
+  'aorticDissection', 'aorticDissectionB', 'mtxDelayed', 'digoxinTox', 'warfarinBleed',
+  'dabigatranBleed', 'fibrinogenBleed', 'thyroid', 'myxedema', 'tca',
+]);
+
+function minimumDifficulty(module, version = VERSION) {
+  return version >= 9 && advancedCaseIds.has(module.id) ? 6 : module.minDifficulty ?? 1;
+}
 const traitsApi = root.TRAITS || (typeof module !== 'undefined' && module.exports ? require('./traits.js') : null);
 const substances = root.SUBSTANCES || (typeof module !== 'undefined' && module.exports ? require('./substances.js') : null);
 
@@ -1127,6 +1138,7 @@ const MODULES = [
     hint:'穿刺点持续渗血时复查凝血和纤维蛋白原。浓缩物可较快补充，也可输注冷沉淀，仍需处理出血点。',
   },
   ...EMERGENCY_CASES.modules,
+  ...specialistCases,
 ];
 
 /* 主诉只记录促使患者来诊的症状。补充症状、暴露及诱因留给问诊。 */
@@ -1175,7 +1187,7 @@ const CHIEF_COMPLAINTS = {
 };
 for (const m of MODULES) {
   m.complaint = m.history.map(([, , text]) => text).join('');
-  [m.chief, m.chiefMinutesBefore] = CHIEF_COMPLAINTS[m.id];
+  if (CHIEF_COMPLAINTS[m.id]) [m.chief, m.chiefMinutesBefore] = CHIEF_COMPLAINTS[m.id];
 }
 
 /* ---------- 组合 ---------- */
@@ -1451,9 +1463,29 @@ function generateCase(difficulty, seed, only, genVersion) {
   const eligible = MODULES.filter(m => (m.since ?? 1) <= genVersion);
   // 仅重抽命中降频病理的结果，原生成序列仍决定其他病例和患者资料。
   const redraw = genVersion >= CASE_FREQUENCY_VERSION ? mulberry32(actualSeed ^ 0x4955ec62) : null;
-  const primary = (only && only.length)
-    ? only.map(id => eligible.find(m => m.id === id)).filter(Boolean).slice(0, nMods)
-    : pickWeighted(rnd, eligible.filter(m => intakeDifficulty >= (m.minDifficulty ?? 1)), nMods, genVersion, redraw);
+  // 专科接诊独立抽签，其余来诊继续使用原病理池与随机序列。
+  const specialistDraw = mulberry32(actualSeed ^ 0x4ca2f019);
+  let primary;
+  if (only?.length) {
+    if (genVersion >= 9 && intakeDifficulty < 6 &&
+        eligible.some(m => only.includes(m.id) && minimumDifficulty(m, genVersion) === 6)) {
+      throw new RangeError('该专科病例限难度 6 及以上');
+    }
+    primary = only.map(id => eligible.find(m => m.id === id)).filter(Boolean).slice(0, nMods);
+  } else if (genVersion >= 9 && intakeDifficulty >= 6 && specialistDraw() < 0.10) {
+    primary = pickWeighted(specialistDraw, specialistCases, 1, genVersion);
+  } else {
+    const pool = eligible.filter(m => !specialistCases.includes(m) && intakeDifficulty >= (m.minDifficulty ?? 1));
+    primary = pickWeighted(rnd, pool, nMods, genVersion, redraw);
+    // 仅替换新规禁止的组合，同种子下原本已符合难度的病例保持原样。
+    if (primary.some(m => minimumDifficulty(m, genVersion) > intakeDifficulty)) {
+      const allowed = pool.filter(m => minimumDifficulty(m, genVersion) <= intakeDifficulty);
+      primary = pickWeighted(rnd, allowed, nMods, genVersion, redraw);
+    }
+  }
+  if (genVersion >= 9 && primary.length === 1 && specialistCases.includes(primary[0])) {
+    primary[0] = CARDIAC_EMERGENCIES.presentation(primary[0], actualSeed);
+  }
   if (genVersion >= 6 && !only && primary.length === 1 && EMERGENCY_CASES.rescueCase(primary[0].id) && rnd() < 0.78) {
     primary[0] = EMERGENCY_CASES.standardCareVariant(primary[0]) || primary[0];
   }
@@ -1648,6 +1680,7 @@ function generateCase(difficulty, seed, only, genVersion) {
     complaint,
     /* 主诉 = 主要症状 + 持续时间；并发病史只进现病史 */
     chief: primary[0].chief,
+    chiefMinutesBefore: primary[0].chiefMinutesBefore,
     admission, traits, ...(prehospitalAccess ? { prehospitalAccess } : {}),
     comorbidities,
     init,
@@ -1673,7 +1706,7 @@ function step(S, dtSec, E) {
   }
 }
 
-const API = { generate, generateVersion, generateLegacy, admissionNarrative, vascularTone, step, MODULES, BASE, VERSION };
+const API = { generate, generateVersion, generateLegacy, minimumDifficulty, admissionNarrative, vascularTone, step, MODULES, BASE, VERSION };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 root.CASEGEN = API;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

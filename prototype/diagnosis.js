@@ -15,12 +15,14 @@
 'use strict';
 
 const EMERGENCY_CASES = root.EMERGENCY_CASES || (typeof module !== 'undefined' && module.exports ? require('./emergency-cases.js') : null);
+const CORONARY_EMERGENCIES = root.CORONARY_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./coronary-emergencies.js') : null);
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const num = v => (typeof v === 'number' && isFinite(v)) ? v : null;
 const round2 = x => Math.round(x * 100) / 100;
 const spo2Below = (s, threshold) => s.spo2 != null && s.spo2 < threshold;
 const spo2Evidence = s => s.spo2 == null ? 'SpO₂ 无信号' : `SpO₂ ${s.spo2}%`;
+const isArrest = S => root.LIFE?.isArrest?.(S) ?? ['vf', 'asystole', 'pea', 'pulseless_vt'].includes(S.rhythm);
 
 /* ---------------- 状态读取 ---------------- */
 function getSnapshot(S) {
@@ -42,7 +44,7 @@ function getSnapshot(S) {
     dia: dia == null ? Math.round(S.dia || 0) : dia,
     map: map == null ? Math.round(S.map || 0) : map,
     rr: Math.round(num(S.rr) || 0),
-    spo2: S.rhythm && S.rhythm !== 'sinus' ? null : num(S.spo2),
+    spo2: isArrest(S) ? null : num(S.spo2),
     temp: num(S.temp) == null ? null : Math.round(S.temp * 10) / 10,
     gcs: Math.round(num(S.gcs) || 0),
     k: Math.round((num(S.k) || 0) * 10) / 10,
@@ -147,6 +149,7 @@ function buildContext(S) {
     },
     givenAny: (ids, names) => givenAny(c, ids, names),
     logHas: pat => log.some(l => pat.test(logText(l))),
+    observed: field => S.diagnosticReports?.some(report => report.values?.[field] > 0),
   };
   return c;
 }
@@ -254,6 +257,70 @@ const RULES = [
       };
     },
   },
+  {
+    id: 'atrialFibrillationRvr', name: '心房颤动伴快速心室率', priority: 92,
+    tags: ['atrialFibrillationRvr', 'arrhythmia'], diff: ['心房扑动伴不同比例传导', '多源性房性心动过速'],
+    test(c) {
+      if (c.s.rhythm !== 'af' || c.s.hr < 110) return null;
+      return { score: 0.94, evidence: ['心电节律绝对不齐，可见细小颤动波', `心室率 ${c.s.hr} 次/分`] };
+    },
+  },
+  {
+    id: 'avnrt', name: '房室结折返性心动过速', priority: 92,
+    tags: ['avnrt', 'arrhythmia'], diff: ['房室折返性心动过速', '房性心动过速'],
+    test(c) {
+      if (c.s.rhythm !== 'avnrt') return null;
+      return { score: 0.94, evidence: ['规则窄 QRS 心动过速，P 波藏于 QRS 末端或紧随其后', `心室率 ${c.s.hr} 次/分`] };
+    },
+  },
+  {
+    id: 'completeHeartBlock', name: '三度房室传导阻滞', priority: 96,
+    tags: ['completeHeartBlock', 'arrhythmia'], diff: ['高度房室传导阻滞', '窦性心动过缓'],
+    test(c) {
+      if (c.s.rhythm !== 'complete_block') return null;
+      const evidence = ['房室分离，P 波与 QRS 各自规则', `心室率 ${c.s.hr} 次/分`];
+      if (c.S.paced) evidence.push('起搏尖峰后可见心室电捕获');
+      return { score: 0.97, evidence };
+    },
+  },
+  {
+    id: 'monomorphicVt', name: '单形性室性心动过速', priority: 98,
+    tags: ['monomorphicVt', 'arrhythmia'], diff: ['室上性心动过速伴差异传导', '预激性心动过速'],
+    test(c) {
+      if (c.s.rhythm !== 'monomorphic_vt' && c.s.rhythm !== 'pulseless_vt') return null;
+      const evidence = ['规则宽 QRS 心动过速，各搏形态一致', `心室率 ${c.s.hr} 次/分`];
+      const pulse = c.S.centralPulseCheck;
+      if (pulse?.rhythm === c.s.rhythm) evidence.push(pulse.present ? '查体可触及中央动脉搏动' : '查体未触及中央动脉搏动');
+      return { score: 0.98, evidence };
+    },
+  },
+  {
+    id: 'inferiorRvMi', name: '急性下壁 ST 段抬高型心肌梗死合并右室梗死', priority: 98,
+    tags: ['inferiorRvMi', 'stemi', 'acs'], diff: ['孤立下壁心肌梗死', '急性肺栓塞'],
+    test(c) {
+      const inferior = c.observed('inferiorStElevation');
+      const right = c.observed('rightV4StElevation');
+      const rvMotion = c.observed('rvHypokinesis');
+      if (!inferior || (!right && !rvMotion)) return null;
+      const evidence = ['II、III、aVF 导联 ST 段抬高伴镜像压低'];
+      if (right) evidence.push('右胸导联 V4R 可见 ST 段抬高');
+      if (rvMotion) evidence.push('超声见右室游离壁收缩减弱');
+      return { score: 0.98, evidence };
+    },
+  },
+  {
+    id: 'nstemi', name: '非 ST 段抬高型心肌梗死', priority: 97,
+    tags: ['nstemi', 'acs'], diff: ['不稳定型心绞痛', '其他原因导致的急性心肌损伤', '主动脉夹层'],
+    test(c) {
+      if (c.observed('acuteStElevation') || !c.observed('ischemicStDepression')) return null;
+      const samples = CORONARY_EMERGENCIES?.troponinTrendSamples(c.S);
+      if (!samples) return null;
+      const evidence = [`两次高敏肌钙蛋白 I ${samples.map(report => report.values.troponin).join(' → ')} ng/L`,
+        '12 导联记录缺血性 ST 段压低'];
+      if (c.observed('regionalWallMotionAbnormality')) evidence.push('超声见左室节段性收缩减弱');
+      return { score: 0.98, evidence };
+    },
+  },
 
   /* ===== 电解质 ===== */
   {
@@ -271,7 +338,7 @@ const RULES = [
         sc += 0.03;
         ev.push(`肌酐 ${c.s.cr} µmol/L，尿量 ${c.s.uoHourly} mL/h，肾脏排钾减少`);
       }
-      if (c.s.rhythm !== 'sinus' && k >= 6.5) {
+      if (isArrest(c.s) && k >= 6.5) {
         sc = Math.max(sc, 0.96);
         ev.push('已出现恶性心律失常，符合高钾的心肌毒性');
       }
@@ -776,7 +843,7 @@ function severityOf(s, temp) {
   const measuredTemp = num(temp) != null;
   const severeTemp = measuredTemp && (root.LIFE?.temperatureStatus
     ? root.LIFE.temperatureStatus(temp) === 'crit' : temp < 35 || temp >= 39.5);
-  if (s.rhythm !== 'sinus' || s.k > 7 || s.sys < 70 || spo2Below(s, 80)
+  if (isArrest(s) || s.k > 7 || s.sys < 70 || spo2Below(s, 80)
       || s.gcs <= 6 || s.ph < 6.95) return 'critical';
   if (s.k > 6.0 || s.k < 2.8 || s.na < 120 || s.sys < 85 || spo2Below(s, 88)
       || s.gcs <= 9 || s.ph < 7.15 || s.hco3 < 10 || s.lac > 4 || severeTemp

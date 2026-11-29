@@ -38,7 +38,10 @@ const ABG_FIELDS = ['ph', 'paco2', 'pao2', 'hco3', 'lac', 'k'];
 const TESTS = {
   glucose: { group: 'urgent', name: '指尖血糖', min: 1, cost: 10, fields: ['glu'], desc: '快速筛查血糖异常，可复测变化。' },
   ketones: { group: 'urgent', name: '床旁血酮', min: 3, cost: 30, fields: [], desc: '记录模拟的定性血酮结果，结合血糖、血气与渗透压鉴别。' },
-  ecg: { group: 'urgent', name: '12 导联心电图', min: 5, cost: 40, fields: ['ecg'], desc: '记录节律、传导、QT 间期和 ST–T 改变。' },
+  ecg: { group: 'urgent', reportKind: 'ecg', name: '12 导联心电图', min: 5, cost: 40,
+    fields: ['ischemicStDepression', 'acuteStElevation', 'inferiorStElevation'], desc: '记录节律、传导、QT 间期和 ST–T 改变。' },
+  right_ecg: { group: 'urgent', reportKind: 'ecg', name: '右胸导联心电图', min: 3, cost: 40,
+    fields: ['rightV4StElevation'], desc: '加做 V3R、V4R，评估右室受累。' },
   poct_abg: { group: 'urgent', name: '床旁快速血气', min: 2, cost: 350, fields: ABG_FIELDS, desc: '用床旁设备快速取得动脉血气，评估氧合、通气和酸碱状态。' },
   abg: { group: 'blood', name: '动脉血气', min: 8, cost: 120, fields: ABG_FIELDS, desc: '评估氧合、通气和酸碱状态。' },
   bmp: { group: 'blood', name: '电解质+肾功', min: 35, cost: 180, fields: ['k', 'na', 'cl', 'ca', 'cr', 'bun'], desc: '查电解质、肌酐和尿素氮。' },
@@ -58,7 +61,13 @@ const TESTS = {
   hcg: { group: 'targeted', name: '血妊娠试验（β-hCG）', min: 20, cost: 75, fields: [], desc: '确认有无妊娠证据，必要时结合超声定位。' },
   cxr: { group: 'imaging', name: '床旁胸片', min: 15, cost: 90, fields: [], desc: '查看肺实质阴影、肺水肿及胸腔积气征象。' },
   lungus: { group: 'imaging', name: '床旁肺超声', min: 3, cost: 100, fields: [], desc: '观察肺滑动和 B 线，辅助辨别气胸与肺间质水肿。' },
-  echo: { group: 'imaging', name: '床旁心脏超声', min: 5, cost: 150, fields: [], desc: '观察心包积液和左右心室表现。' },
+  echo: { group: 'imaging', name: '床旁心脏超声', min: 5, cost: 150,
+    fields: ['regionalWallMotionAbnormality', 'rvHypokinesis'], desc: '观察心包积液、室壁运动和左右心室收缩。' },
+  coronary_angio: { group: 'imaging', name: '冠状动脉造影', min: 15, cost: 1650,
+    fields: ['coronaryCulprit', 'coronaryStenosis', 'coronaryFlow'],
+    desc: '经心内科评估后检查冠脉狭窄和远端血流。',
+    canOrder: S => root.CORONARY_EMERGENCIES?.canOrderAngiography(S),
+    unavailable: S => root.CORONARY_EMERGENCIES?.angiographyBlocker(S) || '请先完成急性冠脉综合征评估。' },
   fast: { group: 'imaging', name: '创伤床旁超声（FAST）', min: 5, cost: 150, fields: [], desc: '观察腹腔、盆腔有无游离液体。' },
   cthead: { group: 'imaging', name: '头颅 CT 平扫', min: 8, cost: 360, fields: ['epiduralHematomaVolume'],
     desc: '急诊评估颅内出血和占位效应。报告时间为模拟值。' },
@@ -67,7 +76,7 @@ const TESTS = {
     desc: '急诊评估主动脉升段、弓部、降段及分支灌注。报告时间为模拟值。' },
   trauma_ct: { group: 'imaging', name: '创伤评估 CT（多部位）', min: 12, cost: 960, fields: ['bluntMultisystemTrauma'],
     desc: '初步复苏后评估多部位损伤，观察胸腹脏器、脊柱及骨盆。报告时间为模拟值。',
-    canOrder: S => S.rhythm === 'sinus' && S.map >= 65 && S.spo2 >= 90 && S.tensionPTX <= 0.20,
+    canOrder: S => root.LIFE.hasPulse(S) && S.map >= 65 && S.spo2 >= 90 && S.tensionPTX <= 0.20,
     unavailable: '病情暂不适合转运做创伤 CT，请先处理呼吸和循环问题。' },
   pelvicus: { group: 'imaging', name: '妇产科盆腔超声', min: 15, cost: 130, fields: [], desc: '观察妊娠位置及盆腔游离液体。' },
   bladderus: { group: 'imaging', name: '床旁膀胱扫描', min: 3, cost: 75, fields: [], desc: '检查膀胱是否明显充盈。' },
@@ -96,7 +105,7 @@ function bedside(S, type, E) {
         : S.gcs >= 9 ? '唤醒困难或答非所问' : '意识明显受损';
       rows = [row('意识反应', response, S.gcs < 15 && '异常'), row('GCS', S.gcs + ' 分'),
         row('肢体活动', movement || '检查时未见抽搐', movement && '异常')];
-      if (S.rhythm === 'sinus' && !movement) {
+      if (E.hasPulse(S) && !movement) {
         if (S.ca <= 0.90) rows.push(abnormal('神经肌肉', '可见间歇性手足痉挛'));
         else if (S.ca >= 1.65 && S.gcs >= 13) rows.push(abnormal('神经肌肉', '双侧近端肢体抗阻力量减弱'));
       }
@@ -129,13 +138,13 @@ function bedside(S, type, E) {
     }
     case 'circulation': {
       const { sys, dia, map } = E.bp(S);
-      const perfused = S.rhythm === 'sinus';
+      const perfused = E.hasPulse(S);
       if (perfused) Object.assign(values, { hr: rounded(S.hr), sys, dia, map });
       rows = [
-        row('脉搏', perfused ? values.hr + ' 次/分' : '未触及有效脉搏', !perfused && '异常'),
+        row('脉搏', perfused ? `${values.hr} 次/分${S.rhythm === 'af' ? '，节律不齐' : ''}` : '未触及有效脉搏', !perfused && '异常'),
         row('血压', perfused ? `${sys}/${dia} mmHg` : '无可用的脉搏血压', (!perfused || sys < 90) && '异常'),
         row('末梢灌注', !perfused ? '明显受损' : map < 65 ? '再充盈延迟，脉搏弱' : '再充盈无明显延迟', (!perfused || map < 65) && '异常'),
-        row('颈静脉', S.tamponade >= 0.35 || S.tensionPTX >= 0.65 || (S.cvp >= 10 && S.vol >= 4)
+        row('颈静脉', S.tamponade >= 0.35 || S.tensionPTX >= 0.65 || S.rvInfarct >= 0.35 || (S.cvp >= 10 && S.vol >= 4)
           ? '可见充盈' : '未见明显怒张'),
         row('心音', S.tamponade >= 0.35 ? '心音低弱' : perfused ? '心音可闻' : '无有效心搏音'),
       ];
@@ -147,7 +156,7 @@ function bedside(S, type, E) {
       break;
     }
     case 'bilateral_bp': {
-      if (S.rhythm !== 'sinus') {
+      if (!E.hasPulse(S)) {
         rows = [abnormal('双臂血压', '无可用的脉搏血压')];
         break;
       }
@@ -162,10 +171,11 @@ function bedside(S, type, E) {
       const right = withTag(S, 'pe') && S.clot >= 0.25;
       const edema = S.interstitium >= 12.5 || (withTag(S, 'aki') && S.renalFactor < 0.2) ||
         (withTag(S, 'preeclampsia') && !S.delivered);
-      const reduced = S.aorticLegMalperfusion >= 0.25 && S.rhythm === 'sinus';
-      if (S.rhythm === 'sinus') values.rightFootPerfusionReduced = Number(reduced);
+      const perfused = E.hasPulse(S);
+      const reduced = S.aorticLegMalperfusion >= 0.25 && perfused;
+      if (perfused) values.rightFootPerfusionReduced = Number(reduced);
       rows = [row('双下肢对比', right ? '右下肢比左侧明显肿胀' : '未见明显不对称肿胀', right && '异常'),
-        row('足部末梢灌注', reduced ? '右足偏凉，足背搏动较左侧弱' : S.rhythm === 'sinus'
+        row('足部末梢灌注', reduced ? '右足偏凉，足背搏动较左侧弱' : perfused
           ? '左右足部灌注无明显差异' : '暂无可比较的脉搏', reduced && '异常'),
         row('水肿', edema ? '可见双侧下肢水肿' : '未见明显双侧水肿', edema && '异常')];
       break;
@@ -272,18 +282,66 @@ function labRows(type, sample, fields = TESTS[type].fields) {
   return rows;
 }
 
-function ecgRows(sample) {
-  const rhythms = { sinus: '窦性心律', vf: '心室颤动', asystole: '心静止' };
-  const rows = [row('心律', rhythms[sample.rhythm] || '未记录', sample.rhythm && sample.rhythm !== 'sinus' && '异常')];
-  if (sample.rhythm !== 'sinus') return rows;
-  rows.push(row('心率', sample.hr + ' 次/分'));
+function canReadStSegment({ rhythm, paced }) {
+  return !paced && !['vf', 'asystole', 'pea', 'monomorphic_vt', 'pulseless_vt'].includes(rhythm);
+}
+
+function ecgSample(S, type, sample) {
+  Object.assign(sample, {
+    longQt: !!S.traits?.some(t => t.id === 'long_qt'), atrialRate: S.atrialRate, paced: S.rhythm === 'complete_block' && !!S.paced,
+    stemi: S.stemi || 0, qrsWide: S.qrsWide || 0, tca: S.tca || 0, digoxin: S.digoxinLoad || 0,
+  });
+  if (canReadStSegment(sample)) {
+    const acuteStElevation = S.stemi >= 0.18 && !S.reperfused;
+    Object.assign(sample, {
+      ischemicStDepression: Number(S.coronaryIschemia >= 0.18 && !S.reperfused),
+      acuteStElevation: Number(acuteStElevation),
+      inferiorStElevation: Number(acuteStElevation && S.rvInfarct > 0),
+      rightV4StElevation: Number(acuteStElevation && S.rvInfarct >= 0.18),
+    });
+  }
+  return ecgRows(sample, type);
+}
+
+function ecgRows(sample, type) {
+  if (type === 'right_ecg') {
+    if (!canReadStSegment(sample)) {
+      return [row('V3R、V4R', '当前心律下无法可靠评估 ST 段')];
+    }
+    return [sample.rightV4StElevation ? abnormal('V3R、V4R', 'ST 段抬高，以 V4R 最明显') :
+      row('V3R、V4R', '未见明显 ST 段抬高')];
+  }
+  const rows = [row('心律', sample.rhythm ? ECG.rhythmLabel(sample) : '未记录', sample.rhythm && sample.rhythm !== 'sinus' && '异常')];
+  if (!sample.hr || sample.rhythm === 'vf' || sample.rhythm === 'asystole') return rows;
+  rows.push(row(sample.rhythm === 'sinus' ? '心率' : '心室率', sample.hr + ' 次/分'));
+  switch (sample.rhythm) {
+    case 'af':
+      rows.push(abnormal('心房活动', '无明确 P 波，基线可见细小颤动波'), abnormal('RR 间期', '绝对不规则'));
+      break;
+    case 'avnrt':
+      rows.push(abnormal('房室关系', 'RR 间期规则，P 波藏于 QRS 末端或紧随其后，符合房室结折返特征'));
+      break;
+    case 'complete_block':
+      if (Number.isFinite(sample.atrialRate)) rows.push(row('心房率', `${Math.round(sample.atrialRate)} 次/分`));
+      rows.push(abnormal('房室关系', 'P 波与 QRS 各自规则，PR 间期不固定，房室分离'));
+      if (sample.paced) rows.push(row('起搏', '起搏尖峰后出现增宽 QRS，提示心室电捕获'));
+      break;
+    case 'monomorphic_vt':
+    case 'pulseless_vt':
+      rows.push(abnormal('QRS 波群', '规则、宽大且形态一致'), row('床旁复评', '立即检查中央动脉搏动'));
+      return rows;
+  }
   if (sample.digoxin >= 0.35) rows.push(abnormal('房室传导', '房室传导延迟，伴间发室性早搏'));
   const qtShift = ECG.qtShift(sample.ca, sample.longQt);
   const qtFinding = qtShift >= 0.03 ? (sample.longQt ? '延长' : '延长，以 ST 段延长为主') : qtShift <= -0.03 ? '缩短，以 ST 段缩短为主' : null;
   if (Number.isFinite(sample.qrsWide) && Number.isFinite(sample.stemi) && Number.isFinite(sample.tca)) {
-    const wide = Math.max(sample.qrsWide, sample.tca, (sample.k - 6.2) / 2.6);
+    const wide = Math.max(sample.qrsWide, sample.tca, sample.paced ? 0.9 : 0, (sample.k - 6.2) / 2.6);
     const waves = [];
-    if (sample.stemi >= 0.18) waves.push('相邻导联 ST 段抬高');
+    if (sample.inferiorStElevation) waves.push('II、III、aVF 导联 ST 段抬高，III 高于 II，I、aVL 导联镜像压低');
+    else if (sample.acuteStElevation || (sample.acuteStElevation == null && canReadStSegment(sample) && sample.stemi >= 0.18)) {
+      waves.push('相邻导联 ST 段抬高');
+    }
+    if (sample.ischemicStDepression) waves.push('I、aVL、V4–V6 导联 ST 段压低，未见持续性 ST 段抬高');
     if (sample.k >= 5.8) waves.push('T 波高尖');
     if (sample.tca >= 0.4) waves.push('aVR 导联可见突出的终末 R 波');
     rows.push(row('QRS 波群', wide >= 0.3 ? '增宽' : '无明显增宽', wide >= 0.3 && '异常'));
@@ -296,9 +354,9 @@ function ecgRows(sample) {
 
 /* 心肌肌钙蛋白为独立的可复查读数，再通后的损伤标志物仍然在血中。 */
 function advanceTroponin(S, minutes) {
-  const ischemia = S.stemi || 0;
+  const ischemia = Math.max(S.stemi || 0, S.coronaryIschemia || 0);
   if (!(ischemia > 0.15 || S.troponin > 4 || withTag(S, 'stemi'))) return;
-  const release = S.reperfused ? 0 : ischemia * 9;
+  const release = S.reperfused ? (S.coronaryTroponinWashout || 0) : ischemia * 9;
   const baseline = S.troponin ?? (4 + ischemia * 18);
   S.troponin = Math.max(4, (baseline - 4) * Math.exp(-minutes / 720) + release * minutes + 4);
 }
@@ -306,7 +364,7 @@ function advanceTroponin(S, minutes) {
 function targetedSample(S, type, sample, E) {
   switch (type) {
     case 'troponin':
-      sample.troponin = rounded(S.troponin ?? (4 + (S.reperfused ? 0.18 : S.stemi || 0) * 18));
+      sample.troponin = rounded(S.troponin ?? (4 + (S.reperfused ? 0.18 : Math.max(S.stemi || 0, S.coronaryIschemia || 0)) * 18));
       return labRows(type, sample);
     case 'coox':
       sample.cohb = Number.isFinite(S.coHb) ? rounded(S.coHb * 100, 1) : null;
@@ -387,13 +445,22 @@ function imagingRows(S, type, sample) {
         row('B 线', S.lungWater >= 0.65 ? '多个受检肺区见密集 B 线' : S.lungWater >= 0.32
           ? '肺底 B 线增多' : '未见明显增多', S.lungWater >= 0.32 && '异常'),
       ];
-    case 'echo':
+    case 'echo': {
+      const rightWall = S.rvInfarct >= 0.18;
+      const lateralWall = S.coronaryIschemia >= 0.18;
+      sample.regionalWallMotionAbnormality = Number(rightWall || lateralWall);
+      sample.rvHypokinesis = Number(rightWall);
       return [
         row('心包', S.tamponade >= 0.35 ? '心包积液伴右心腔受压' : S.tamponade > 0
           ? '可见少量积液，未见明显右心受压' : '未见明显心包积液', S.tamponade > 0 && '异常'),
         row('左室收缩', (S.cEff || S.contractility) < 0.6 ? '左室整体收缩减弱' : '左室整体收缩未见明显减弱'),
-        row('右室', S.pvr >= 5.5 ? '右室压力负荷增高' : '未见明显右室压力负荷征象'),
+        ...(rightWall || lateralWall ? [abnormal('左室节段运动', rightWall ? '下壁收缩减弱' : '前外侧壁收缩减弱')] : []),
+        row('右室', rightWall ? '右室游离壁收缩减弱' : S.pvr >= 5.5 ? '右室压力负荷增高' : '未见明显右室压力负荷征象',
+          (rightWall || S.pvr >= 5.5) && '异常'),
       ];
+    }
+    case 'coronary_angio':
+      return root.CORONARY_EMERGENCIES.angiographyRows(S, sample);
     case 'fast': {
       const fallFluid = activeBleed(S, EMERGENCY_CASES.FALL_SITE) || (
         S.fallTraumaHemostasisAt != null && S.t - S.fallTraumaHemostasisAt < 900);
@@ -473,7 +540,7 @@ function imagingRows(S, type, sample) {
   }
 }
 
-const API = { EXAM_GROUPS, TEST_GROUPS, EXAMS, TESTS, bedside, valueRow, labRows, ecgRows, targetedSample, imagingRows, advanceTroponin };
+const API = { EXAM_GROUPS, TEST_GROUPS, EXAMS, TESTS, bedside, valueRow, labRows, ecgSample, ecgRows, targetedSample, imagingRows, advanceTroponin };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 root.LIFE_EXAMS = API;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -8,7 +8,7 @@ const intake = require('../prototype/intake.js');
 const share = require('../prototype/share.js');
 
 const rescueDrugs = ['pcc4', 'idarucizumab', 'digoxinFab', 'glucarpidase', 'fibrinogenConcentrate'];
-const bed = id => E.create(G.generate(1, 101, [id]));
+const bed = (id, seed = 101) => E.create(G.generate(6, seed, [id]));
 
 assert.ok(substances.search('4f-pcc').some(drug => drug.id === 'pcc4'));
 assert.ok(substances.search('glucarpidase').some(drug => drug.id === 'glucarpidase'));
@@ -130,7 +130,7 @@ function stabilizeBleed(S) {
 }
 
 for (const drug of ['fibrinogenConcentrate', 'cryoprecipitate']) {
-  const S = bed('fibrinogenBleed');
+  const S = bed('fibrinogenBleed', 102);
   stabilizeBleed(S);
   assert.ok(lab(S, 'coag').values.fibrinogen < 1.0);
   E.give(S, drug);
@@ -163,8 +163,8 @@ for (const drug of ['fibrinogenConcentrate', 'cryoprecipitate']) {
 /* 实际随机入口能抽到每个新病例，病历及会诊码仍依版本和种子复现。 */
 {
   const ids = new Set(['warfarinBleed', 'dabigatranBleed', 'digoxinTox', 'mtxDelayed', 'fibrinogenBleed']);
-  for (let seed = 0; seed < 400 && ids.size; seed++) {
-    const spec = G.generate(1, seed);
+  for (let seed = 0; seed < 1000 && ids.size; seed++) {
+    const spec = G.generate(6, seed);
     if (!ids.delete(spec.cases[0])) continue;
     const older = G.generateVersion(1, seed, 4);
     assert.notEqual(older.cases[0], spec.cases[0]);

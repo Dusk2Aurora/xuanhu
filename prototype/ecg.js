@@ -6,6 +6,22 @@
 const STEP_MS = 4, STRIP_MS = 4000;
 const SAMPLES = STRIP_MS / STEP_MS + 1;
 const unit = value => Math.max(0, Math.min(1, value));
+const LABELS = Object.freeze({
+  sinus: '窦性心律', vf: '心室颤动', asystole: '心静止', pea: '有组织心电活动', af: '心房颤动', avnrt: '规则窄 QRS 心动过速',
+  complete_block: '三度房室传导阻滞', monomorphic_vt: '单形性室速', pulseless_vt: '单形性室速',
+});
+const AF_INTERVALS = [0.61, 1.22, 0.83, 1.41, 0.72, 1.07, 1.35, 0.79];
+
+function rhythmLabel(patient) {
+  if (patient.rhythm === 'complete_block' && patient.paced) return '心室起搏（三度房室传导阻滞）';
+  return LABELS[patient.rhythm] || '心律未识别';
+}
+
+function monitorRhythmLabel(patient) {
+  if (patient.rhythm === 'complete_block') return patient.paced ? '心室起搏' : '缓慢心室节律';
+  if (patient.rhythm === 'af') return 'RR 间期不规则';
+  return rhythmLabel(patient);
+}
 
 // Ionized calcium shifts ventricular repolarization. These bounds tune the simulated tracing.
 function calciumQtShift(calcium) {
@@ -26,22 +42,26 @@ function bump(t, centre, width) {
 function sinus(phase, rr, patient) {
   const sinceR = phase * rr, untilR = sinceR - rr;
   const nearR = phase < 0.5 ? sinceR : untilR;
+  const rhythm = patient.rhythm;
+  const paced = rhythm === 'complete_block' && patient.paced;
   const potassium = patient.k ?? 4;
   const highK = unit((potassium - 5.5) / 2.6);
-  const wide = unit(Math.max(patient.qrsWide || 0, patient.tca || 0, (potassium - 6.2) / 2.6));
+  const wide = unit(Math.max(patient.qrsWide || 0, patient.tca || 0, paced ? 0.9 : 0, (potassium - 6.2) / 2.6));
   const qrs = 1 + 1.6 * wide;
   const pr = Math.min(0.16 + 0.045 * highK, 0.38 * rr);
   const rateScale = Math.sqrt(rr);
   const normalTCentre = Math.min(0.28 * rateScale, 0.52 * rr);
   const tCentre = Math.min(normalTCentre + qtShift(patient.ca, patient.traits?.some(t => t.id === 'long_qt')) * rateScale, 0.62 * rr);
-  const p = 0.14 * (1 - highK) * bump(untilR, -pr, Math.min(0.023, rr * 0.055));
+  const p = rhythm === 'sinus' ? 0.14 * (1 - highK) * bump(untilR, -pr, Math.min(0.023, rr * 0.055)) : 0;
   const q = -0.13 * bump(nearR, -0.021 * qrs, 0.006 * qrs);
   const r = (1 - 0.20 * wide) * bump(nearR, 0, 0.011 * qrs);
   const s = -0.24 * bump(nearR, 0.027 * qrs, 0.009 * qrs);
   const t = (0.28 + 0.34 * highK) * bump(sinceR, tCentre, Math.min(0.052 - 0.025 * highK, 0.095 * rr));
-  const st = 0.21 * unit(patient.stemi || 0) * unit((sinceR - 0.038 * qrs) / 0.025) *
+  const stDeviation = 0.21 * unit(patient.stemi || 0) - 0.34 * unit(patient.coronaryIschemia || 0);
+  const st = stDeviation * unit((sinceR - 0.038 * qrs) / 0.025) *
     unit((tCentre - sinceR) / 0.045);
-  return p + q + r + s + t + st;
+  const pacingSpike = paced ? 0.45 * bump(nearR, -0.055, 0.0025) : 0;
+  return p + q + r + s + t + st + pacingSpike;
 }
 
 function fibrillation(t) {
@@ -49,6 +69,27 @@ function fibrillation(t) {
   const envelope = 0.22 + 0.09 * Math.sin(0.81 * angle);
   return envelope * Math.sin(4.6 * angle + 1.3 * Math.sin(0.73 * angle)) +
     0.10 * Math.sin(6.37 * angle + 0.8 * Math.sin(0.41 * angle)) + 0.06 * Math.sin(8.19 * angle);
+}
+
+function ventricularWave(phase, rr, patient, seconds) {
+  const sinceR = phase * rr, nearR = phase < 0.5 ? sinceR : sinceR - rr;
+  switch (patient.rhythm) {
+    case 'monomorphic_vt':
+    case 'pulseless_vt':
+      return 0.94 * bump(nearR, 0, 0.031) - 0.34 * bump(nearR, 0.065, 0.025) -
+        0.16 * bump(sinceR, Math.min(0.19, 0.56 * rr), 0.035);
+    case 'af':
+      return sinus(phase, rr, patient) + 0.14 * fibrillation(seconds + 0.3);
+    case 'avnrt':
+      return sinus(phase, rr, patient) - 0.10 * bump(nearR, 0.044, 0.010);
+    case 'complete_block': {
+      const atrialPeriod = 60 / (patient.atrialRate || 82);
+      const atrialPhase = ((seconds + 0.18) % atrialPeriod) - atrialPeriod / 2;
+      return sinus(phase, rr, patient) + 0.14 * bump(atrialPhase, 0, 0.021);
+    }
+    default:
+      return sinus(phase, rr, patient);
+  }
 }
 
 class EcgMonitor {
@@ -77,6 +118,7 @@ class EcgMonitor {
     if (this.lastSample === null) this.lastSample = now - STEP_MS;
     if (patient.rhythm !== this.rhythm) {
       this.phase = 0.6;
+      this.beatIndex = 0;
       this.rhythm = patient.rhythm;
     }
     const rr = patient.hr > 0 ? 60 / patient.hr : 0;
@@ -84,12 +126,22 @@ class EcgMonitor {
     while (this.lastSample + STEP_MS <= now) {
       this.lastSample += STEP_MS;
       let voltage = 0;
-      if (this.rhythm === 'sinus' && rr > 0) {
-        this.phase += STEP_MS / (1000 * rr);
-        if (this.phase >= 1) { this.phase -= 1; rPeak = true; }
-        voltage = sinus(this.phase, rr, patient);
-      } else if (this.rhythm === 'vf') {
+      if (this.rhythm === 'vf') {
         voltage = fibrillation(this.lastSample / 1000);
+      } else if (this.rhythm !== 'asystole' && Object.hasOwn(LABELS, this.rhythm) && rr > 0) {
+        let interval = this.rhythm === 'af' ? rr * AF_INTERVALS[this.beatIndex] : rr;
+        this.phase += STEP_MS / (1000 * interval);
+        if (this.phase >= 1) {
+          this.phase -= 1;
+          rPeak = true;
+          if (this.rhythm === 'af') {
+            this.beatIndex = (this.beatIndex + 1) % AF_INTERVALS.length;
+            const nextInterval = rr * AF_INTERVALS[this.beatIndex];
+            this.phase *= interval / nextInterval;
+            interval = nextInterval;
+          }
+        }
+        voltage = ventricularWave(this.phase, interval, patient, this.lastSample / 1000);
       }
       this.samples[this.write] = voltage;
       this.write = (this.write + 1) % SAMPLES;
@@ -128,7 +180,7 @@ class EcgMonitor {
   }
 }
 root.EcgMonitor = EcgMonitor;
-const API = { calciumQtShift, qtShift };
+const API = { calciumQtShift, qtShift, rhythmLabel, monitorRhythmLabel };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 root.LIFE_ECG = API;
 })(globalThis);

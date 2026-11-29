@@ -308,7 +308,7 @@ function arrest(C) {
 }
 
 {
-  const aorta = E.create(G.generate(2, 101, ['aorticDissection']), patient);
+  const aorta = E.create(G.generateVersion(2, 101, 8, ['aorticDissection']), patient);
   const action = E.ACTIONS.aortic_replacement;
   const unit = 'aorticBypass';
   const device = S => E.advancedDevice(S, unit);

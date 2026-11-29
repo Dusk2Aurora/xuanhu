@@ -1,6 +1,8 @@
 (function (root) {
 'use strict';
 
+const cardiac = root.CARDIAC_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./cardiac-emergencies.js') : null);
+
 const DEFINITIONS = {
   piv: { name: '外周静脉置管', site: '前臂', seconds: 30, cost: 40, failureCost: 10 },
   usPiv: { name: '超声引导外周静脉置管', site: '前臂', seconds: 60, cost: 120, failureCost: 30 },
@@ -89,9 +91,9 @@ function hasCase(patient, id) {
 }
 
 function perfusionGrade(actual) {
-  const { map, rhythm, do2, do2Crit } = actual;
+  const { map, do2, do2Crit } = actual;
   const oxygenDelivery = do2Crit > 0 ? do2 / do2Crit : 1;
-  if ((rhythm && rhythm !== 'sinus') || map < 45 || oxygenDelivery < 0.5) return 'collapsed';
+  if (cardiac.isArrest(actual) || map < 45 || oxygenDelivery < 0.5) return 'collapsed';
   if (map < 65 || oxygenDelivery < 1) return 'difficult';
   return 'good';
 }

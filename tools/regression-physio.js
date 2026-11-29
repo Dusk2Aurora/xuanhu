@@ -75,7 +75,7 @@ for (const modules of [['hhs', 'liverFailure'], ['liverFailure', 'hhs']]) {
 for (const recovering of [false, true]) {
   const results = [];
   for (const modules of [['warfarinBleed', 'liverFailure'], ['liverFailure', 'warfarinBleed']]) {
-    const S = E.create(G.generate(4, 43, modules));
+    const S = E.create(G.generateVersion(4, 43, 8, modules));
     S.coag = 0.14;
     if (recovering) assert.ok(E.give(S, 'lactulose'));
     E.tick(S, 10);
@@ -91,7 +91,7 @@ for (const recovering of [false, true]) {
 }
 
 {
-  const S = E.create(G.generate(2, 43, ['tca']));
+  const S = E.create(G.generate(6, 43, ['tca']));
   const load = S.tca;
   assert.ok(load > 0.35);
   E.ACTIONS.hemoperfusion.apply(S);
@@ -770,7 +770,7 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
     heatDiagnosis.evidence.join('；'));
   check('热射病识别并保留合并感染的可能', dx.classify(hot).primary === '热射病' &&
     !ids(hot).includes('septicShock') && ids({ ...hot, infection: 0.8 }).includes('septicShock'), '比较有无感染负荷');
-  const myxedema = E.create(G.generate(1, 13, ['myxedema']));
+  const myxedema = E.create(G.generate(6, 13, ['myxedema']));
   check('甲减危象识别并保留合并阿片中毒的可能', dx.classify(myxedema).primary.includes('甲减') &&
     !ids(myxedema).includes('opioidOD') && ids({ ...myxedema, opioidTox: true }).includes('opioidOD'), '比较有无阿片中毒证据');
   E.setEnv(hot, 'cooling', true);
@@ -780,7 +780,7 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
     hot.temp < 38.5 && hot.temp >= 36 && hot.history.some(p => p.temp > 40), hot.temp.toFixed(1) + '℃');
   check('普通退热药不解除热射病负荷', drugOnly.heatstrokeDrive === 1.30 && !!drugOnly.death, '未启动物理降温');
 
-  const thyroid = E.create(G.generate(1, 13, ['thyroid']));
+  const thyroid = E.create(G.generate(6, 13, ['thyroid']));
   E.give(thyroid, 'propylthiouracil', 200);
   advance(thyroid, 5);
   const early = thyroid.thyroidHeatDrive;
@@ -810,8 +810,8 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
   const blocked = (st, hr) => E.dischargeCheck({ ...st, hr }).reasons.some(r => r.includes('心率'));
   check('通用出院心率与监护读数一致', [50, 114, 115, 119, 119.49].every(hr => !blocked(general, hr)) &&
     [49, 119.5, 120, NaN].every(hr => blocked(general, hr)), '显示 50–119 次/分');
-  const hypo = E.create(G.generate(1, 13, ['myxedema']));
-  const both = E.create(G.generate(3, 13, ['myxedema', 'organophosphate']));
+  const hypo = E.create(G.generate(6, 13, ['myxedema']));
+  const both = E.create(G.generateVersion(3, 13, 8, ['myxedema', 'organophosphate']));
   check('合并病例取更严格的心率下限', blocked(hypo, 54) && !blocked(hypo, 55) &&
     blocked(both, 59) && !blocked(both, 60), '甲减危象 55，有机磷中毒 60');
 }

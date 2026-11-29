@@ -12,14 +12,14 @@ async function main() {
       window.requestAnimationFrame = fn => fn.name === 'loop' ? 0 : raf(fn);
     });
     await page.goto(gameUrl);
-    const start = async id => page.evaluate(id => {
-      window.__LIFE_GAME.startCase(window.CASEGEN.generate(2, 10, [id]), true);
+    const start = async (id, { difficulty = 2, seed = 10 } = {}) => page.evaluate(({ id, difficulty, seed }) => {
+      window.__LIFE_GAME.startCase(window.CASEGEN.generate(difficulty, seed, [id]), true);
       const E = window.LIFE;
       return { bp: E.EXAMS.bilateral_bp.name, group: E.TEST_GROUPS.find(g => g.id === E.TESTS.aorta_cta.group).name,
         scan: E.TESTS.aorta_cta.name, surgery: E.ACTIONS.aortic_replacement.name, tevar: E.ACTIONS.tevar.name,
         bypass: E.ADVANCED_DEVICES.aorticBypass.name };
-    }, id);
-    const options = await start('aorticDissection');
+    }, { id, difficulty, seed });
+    const options = await start('aorticDissection', { difficulty: 6 });
     await page.locator('#admissionIntro').click();
     const rows = page.locator('#sheetList');
     const choose = text => rows.getByText(text, { exact: true }).click();
@@ -69,7 +69,7 @@ async function main() {
     await runClock(13 * 60);
     assert.equal(await page.evaluate(() => window.LIFE.advancedDevice(window.__LIFE_GAME.S, 'aorticBypass').phase), 'rewarming');
 
-    await start('aorticDissectionB');
+    await start('aorticDissectionB', { difficulty: 6, seed: 11 });
     await page.locator('#admissionIntro').click();
     await page.locator('#btnBody').click();
     await choose(options.group);

@@ -30,7 +30,7 @@ function check(tag, key, v) {
 let cases = 0, samples = 0;
 for (const m of G.MODULES) {
   for (const seed of [11, 42, 99]) {
-    const S = E.create(G.generate(2, seed, [m.id]));
+    const S = E.create(G.generate(Math.max(2, G.minimumDifficulty(m)), seed, [m.id]));
     cases++;
     const discharge = E.dischargeCheck(S);
     if (!discharge.ok && !discharge.reasons.length) issues.push(`${m.id}/${seed} 未提供出院受阻原因`);
@@ -92,7 +92,7 @@ if (process.argv.includes('--all-routes')) {
   const keys = ['na', 'k', 'glu', 'pao2', 'paco2', 'coag', 'lac', 'cr', 'hb', 'co', 'map', 'ph', 'temp'];
   let orders = 0, steps = 0;
   for (const module of G.MODULES) {
-    const spec = G.generate(2, 43, [module.id]);
+    const spec = G.generate(Math.max(2, G.minimumDifficulty(module)), 43, [module.id]);
     for (const item of SUB.ALL) {
       for (const route of item.routes || [{ r: item.route, d: item.dose }]) {
         const S = E.create(spec);

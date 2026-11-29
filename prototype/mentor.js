@@ -631,9 +631,9 @@ function evaluate(S, kind, id, payload) {
         : say(false, '需确认创伤性出血证据');
     }
     if (id === 'defib') {
-      if (s.rhythm === 'vf') return say(true, '室颤，除颤时机正确');
+      if (s.rhythm === 'vf' || s.rhythm === 'pulseless_vt') return say(true, '可电击的心脏骤停，除颤时机正确');
       if (s.rhythm === 'asystole') return say(false, '心静止无需除颤，请继续按压、静推肾上腺素并处理可逆病因');
-      return say(false, '现在不是室颤，除颤没有适应证');
+      return say(false, '请确认心律和中央脉搏，评估电治疗指征');
     }
     if (id === 'dialysis') {
       if (dialysisForPotassium(s)) return say(true, '当前血钾和排钾风险支持透析评估，继续复查血钾和心电');

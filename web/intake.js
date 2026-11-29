@@ -25,7 +25,7 @@ const chiefSources = {
   tbi: 'witness', burn: 'ems', seizure: 'witness', fallTrauma: 'ems',
 };
 const criticalChiefs = new Set(['opioid', 'hypogly', 'seizure']);
-const arrestRhythms = new Set(['vf', 'pea', 'asystole']);
+const cardiac = root.CARDIAC_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./cardiac-emergencies.js') : null);
 /* 可由急救人员亲见的转运情况。 */
 const transportObservations = {
   highK: ['送诊时需搀扶', '接触患者时乏力明显，需搀扶转运。'],
@@ -216,7 +216,8 @@ function subject(S) {
   const ids = C.cases || [];
   const primary = moduleById(ids[0]);
   return {
-    ids, chief: C.chief ?? primary?.chief ?? '已送至急诊，来诊经过待核实。', chiefMinutes: primary?.chiefMinutesBefore ?? null,
+    ids, chief: C.chief ?? primary?.chief ?? '已送至急诊，来诊经过待核实。',
+    chiefMinutes: C.chiefMinutesBefore ?? primary?.chiefMinutesBefore ?? null,
     history: C.admission?.history || [], background: C.admission?.background || [],
     medications: C.admission?.medicationHistory || [],
   };
@@ -290,7 +291,7 @@ function historyFacts({ ids, history, background, medications }, traits, admissi
 function patientUnavailable(S) {
   if (S.death) return '患者已死亡。';
   if (S.vent) return '患者正在气管插管，暂时无法应答。';
-  if (!Number.isFinite(S.gcs) || S.gcs < 13 || arrestRhythms.has(S.rhythm)) {
+  if (!Number.isFinite(S.gcs) || S.gcs < 13 || cardiac.isArrest(S)) {
     return '当前意识状态无法完成问诊，待恢复后可补问。';
   }
   return '';
@@ -413,7 +414,7 @@ function init(S, fixedDifficulty = 1) {
       (plan.facts.some(f => f.source === 'background') && seededContact(S, 'records') < 65),
   };
   const criticalModule = criticalId && criticalId !== plan.ids[0] ? moduleById(criticalId) : null;
-  const arrivalObservation = arrestRhythms.has(admission.rhythm) ? '送诊时无有效自主循环。'
+  const arrivalObservation = cardiac.isArrest(admission) ? '送诊时无有效自主循环。'
     : admission.vent ? '急救转运时已气管插管。' : null;
   const chiefSource = arrivalObservation ? 'ems' : contacts[expectedChiefSource] ? expectedChiefSource
     : admissionCanSpeak ? 'patient' : contacts.family ? 'family' : 'ems';

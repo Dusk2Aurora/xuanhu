@@ -4,8 +4,12 @@ const assert = require('node:assert/strict');
 require('../prototype/substances.js');
 const CASEGEN = require('../prototype/generator.js');
 const E = require('../prototype/engine.js');
+const DIAGNOSIS = require('../prototype/diagnosis.js');
 
-const bed = module => E.create(CASEGEN.generate(2, 43, [module]));
+const bed = id => {
+  const module = CASEGEN.MODULES.find(item => item.id === id);
+  return E.create(CASEGEN.generate(Math.max(2, CASEGEN.minimumDifficulty(module)), 43, [id]));
+};
 const healthy = () => E.create({ id: 'diagnostics-test', init: { ...CASEGEN.BASE } });
 const restore = S => {
   const saved = { ...JSON.parse(JSON.stringify(S)), cas: S.cas };
@@ -338,6 +342,55 @@ const subsequent = finish(before, 'troponin').values.troponin;
 assert.ok(subsequent > initial);
 E.ACTIONS.pci.apply(before);
 assert.ok(finish(before, 'troponin').values.troponin > initial);
+
+{
+  const S = E.create(CASEGEN.generate(6, 43, ['nstemi']));
+  const ecg = finish(S, 'ecg');
+  assert.equal(ecg.values.ischemicStDepression, 1);
+  assert.equal(ecg.values.acuteStElevation, 0);
+  assert.match(reportText(ecg), /V4–V6.*ST 段压低/);
+
+  const first = finish(S, 'troponin');
+  assert.ok(first.values.troponin <= 26);
+  assert.ok(!DIAGNOSIS.classifyAll(S).some(dx => dx.primaryId === 'nstemi'));
+  advance(S, 30);
+  const repeat = finish(S, 'troponin');
+  assert.ok(repeat.sampledAt - first.sampledAt >= 1800);
+  assert.ok(repeat.values.troponin > 26);
+  assert.ok(DIAGNOSIS.classifyAll(S).some(dx => dx.primaryId === 'nstemi'));
+  const angio = finish(S, 'coronary_angio');
+  assert.deepEqual(angio.values, { coronaryCulprit: 1, coronaryStenosis: 92, coronaryFlow: 2 });
+}
+
+{
+  const S = E.create(CASEGEN.generate(6, 43, ['inferiorRvMi']));
+  const ecg = finish(S, 'ecg');
+  assert.equal(ecg.values.inferiorStElevation, 1);
+  assert.match(reportText(ecg), /II、III、aVF.*镜像压低/);
+  const right = finish(S, 'right_ecg');
+  assert.equal(right.kind, 'ecg');
+  assert.equal(right.values.rightV4StElevation, 1);
+  assert.match(reportText(right), /V4R.*ST 段抬高/);
+  const echo = finish(S, 'echo');
+  assert.equal(echo.values.rvHypokinesis, 1);
+  assert.match(reportText(echo), /右室游离壁收缩减弱/);
+  assert.ok(DIAGNOSIS.classifyAll(restore(S)).some(dx => dx.primaryId === 'inferiorRvMi'));
+}
+
+{
+  const S = healthy();
+  Object.assign(S, { rhythm: 'af', hr: 145 });
+  assert.match(reportText(E.examine(S, 'circulation')), /145 次\/分，节律不齐/);
+  assert.match(reportText(finish(S, 'ecg')), /无明确 P 波.*颤动波/);
+  Object.assign(S, { rhythm: 'complete_block', atrialRate: 82, paced: true, hr: 70 });
+  assert.match(reportText(finish(S, 'ecg')), /房室分离/);
+  assert.match(reportText(finish(S, 'ecg')), /心室电捕获/);
+  Object.assign(S, { rhythm: 'pulseless_vt', hr: 175 });
+  assert.match(reportText(E.examine(S, 'circulation')), /未触及有效脉搏/);
+  const vt = finish(S, 'ecg');
+  assert.match(reportText(vt), /宽大且形态一致/);
+  assert.doesNotMatch(reportText(vt), /无脉|心静止/);
+}
 
 const negative = finish(healthy(), 'hcg');
 assert.equal(negative.values.pregnant, 0);

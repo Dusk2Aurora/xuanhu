@@ -89,7 +89,14 @@ function costSummary(patient, additionalCost = 0, additionalCoverage) {
   };
 }
 
-const api = { initInsurance, coverageLabel, recordCoverage, chargeDevice, costSummary, PARTIAL_SELF_PAY };
+function budgetAssessment(bill) {
+  if (!(bill.cap > 0) || !Number.isFinite(bill.selfPay)) return null;
+  const ratio = bill.selfPay / bill.cap;
+  const points = ratio <= 1 ? Math.max(0, (ratio - 0.5) * 30) : Math.min(30, 15 * ratio);
+  return { selfPay: bill.selfPay, budget: bill.cap, percent: +(ratio * 100).toFixed(2), points: +points.toFixed(2) };
+}
+
+const api = { initInsurance, coverageLabel, recordCoverage, chargeDevice, costSummary, budgetAssessment, PARTIAL_SELF_PAY };
 root.LIFE_FINANCE = api;
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

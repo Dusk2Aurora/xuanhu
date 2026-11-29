@@ -304,7 +304,7 @@ function arrest(C) {
   assert.equal(PE.start(loaded).ok, true, '即使状态持平，复评间隔后可再次会诊');
   assert.equal(loaded.cost, PE.cost * 2);
   assert.equal(PE.billedCost(loaded), loaded.cost);
-  assert.ok(!E.scoreBreakdown(loaded).items.some(item => item.label === '诊疗费用'));
+  assert.equal(E.scoreBreakdown(loaded).costAssessment, null);
 }
 
 {
@@ -359,12 +359,11 @@ function arrest(C) {
   runUntil(restored, E.aorticBypassReady, 10 * 60);
   assert.equal(device(restored).stableSeconds, device(restored).stableSecondsRequired);
   const costBeforeSurgery = restored.cost;
-  const routineScore = S => E.scoreBreakdown(S).items.find(item => item.label === '诊疗费用');
-  const scoreBeforeSurgery = routineScore(restored);
+  const scoreBeforeSurgery = E.finalScore(restored);
   action.apply(restored);
   assert.equal(restored.cost, costBeforeSurgery + action.cost, '必要手术在低难度也收取实际费用');
   assert.equal(restored.essentialProcedureCost, action.cost);
-  assert.deepEqual(routineScore(restored), scoreBeforeSurgery);
+  assert.equal(E.finalScore(restored), scoreBeforeSurgery, '关闭医保时手术收费不影响得分');
   assert.equal(E.advancedDeviceAction(restored, unit, false).ok, false, '手术过程中保留控温');
   action.apply(restored);
   assert.equal(restored.cost, costBeforeSurgery + action.cost, '手术进行中重按不会重复收费');

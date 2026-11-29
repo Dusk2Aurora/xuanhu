@@ -40,6 +40,10 @@ const realismRules = { insurance: false, signedDischarge: false, noPause: false 
 function insuranceApplies(patient) {
   return !!patient && !patient.cas?.exploration && realismRules.insurance;
 }
+function syncPatientInsurance(patient) {
+  patient.insuranceActive = insuranceApplies(patient);
+  if (patient.insuranceActive && !patient.ins) FINANCE.initInsurance(patient);
+}
 function enabledRules(patient) {
   return Object.keys(REALISM_RULES).filter(key => realismRules[key] && !(key === 'insurance' && patient?.cas.exploration));
 }
@@ -2184,6 +2188,7 @@ function loadGame() {
       }
       const cas = base.cas;
       const st = Object.assign(base, item.s, { cas });
+      syncPatientInsurance(st);
       E.restorePatient(st, item.s);
       E.restoreDrugCost(st, item.s);
       INTAKE.init(st);
@@ -3207,7 +3212,6 @@ function archiveCase(st, wardCount) {
   /* === /HANDBOOK PATCH === */
 
   /* 病历归档：每例结束追加一条，只留最近 30 条 */
-  if (realismRules.insurance && !st.ins) initInsurance(undefined, st);
   checkBudget(st);
   const bill = costSummary(st);
   const record = {
@@ -3228,7 +3232,7 @@ function archiveCase(st, wardCount) {
     设备启动费: Math.round((st.deviceSetupCost || 0) * 100) / 100,
     设备运行费: Math.round((st.deviceRunningCost || 0) * 100) / 100,
     床位费: Math.round((st.bedCost || 0) * 100) / 100,
-    医保结算: realismRules.insurance ? {
+    医保结算: insuranceApplies(st) ? {
       类型: st.ins.t, 支付: bill.reimb, 自付: bill.selfPay, 家庭承受力: bill.cap,
       全自费项目: bill.selfPayOnly, 部分支付先自付: bill.partialUpfront, 纳入医保计算: bill.eligible,
     } : null,
@@ -3318,6 +3322,7 @@ function openCaseRecord(r) {
   const body = document.createElement('div');
   body.className = 'case-review-body';
   const breakdown = r.计分明细;
+  const costRule = breakdown?.costAssessment;
   const points = delta => {
     const magnitude = Math.abs(delta);
     return (delta < 0 ? '−' : '+') + (magnitude < 0.01 && magnitude > 0 ? '<0.01' : String(+magnitude.toFixed(2)));
@@ -3342,6 +3347,7 @@ function openCaseRecord(r) {
     <section class="case-review-section case-review-score"><h5>评分明细</h5><table>
       <tbody>${scoreRows.map(([label, value]) => `<tr><th scope="row">${escapeHtml(label)}</th><td>${escapeHtml(value)}</td></tr>`).join('')}</tbody>
       <tfoot><tr><th scope="row">最终得分</th><td>${escapeHtml(r.评分 ?? '—')} / ${escapeHtml(breakdown?.maxScore ?? 100)}</td></tr></tfoot></table>
+      ${costRule ? `<p>家庭自付 ${money(costRule.selfPay)} / 预算 ${money(costRule.budget)}（${escapeHtml(costRule.percent)}%），扣 ${escapeHtml(costRule.points)} 分。预算使用至 50% 免扣，用满扣 15 分，达到两倍封顶扣 30 分。</p>` : ''}
       ${breakdown ? '<p>模拟评分依据病例结局、用时、费用和已记录的扣分。带教点评覆盖部分临床决策。</p>' : '<p>旧病历未保存加扣分明细。</p>'}</section>
     <section class="case-review-section case-review-log-panel"><h5 id="caseReviewLogHeading">操作日志${log?.length ? ' · ' + log.length + ' 条' : ''}</h5>
       <div class="case-review-log" tabindex="0" role="region" aria-labelledby="caseReviewLogHeading">${log?.length ?
@@ -3634,7 +3640,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.58.2';
+const APP_VERSION = '1.58.3';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -3842,8 +3848,9 @@ function openInsuranceHelp() {
       '· <b>封顶线</b>：医保最多报到这个数（职工 ¥3 万 / 居民 ¥1.5 万）<br>' +
       '· <b>家庭承受力</b>按家庭月收入的 3 倍估算，切换参保类型时沿用本例预算。' +
     '</div>' +
-    '<div class="sec">家庭预算提醒</div>' +
+    '<div class="sec">家庭预算与评分</div>' +
     '<div style="padding:0 14px 10px;font-size:12.5px;line-height:1.9">' +
+      '· 自付占预算 50% 以内免扣；从 50% 到 100% 逐步扣至 15 分，从 100% 到 200% 逐步扣至 30 分封顶。<br>' +
       '· 自付 > 承受力：提醒<br>' +
       '· 自付超过承受力的 130% 时，<b style="color:var(--red)">在病历中记录超支</b>。' +
     '</div>' +
@@ -4273,6 +4280,7 @@ function diffFromLevel() {
   return caseDiff;
 }
 function prepareCase(st, intakeDifficulty = caseDiff) {
+  syncPatientInsurance(st);
   const rules = enabledRules(st);
   st.admissionSettings = { level, realism: rules.length > 0, rules };
   st.usedRealismRules = [...rules];
@@ -4527,6 +4535,7 @@ function openRealismSettings() {
       }
       for (const { S: patient } of beds) {
         if (!patient.running || (key === 'insurance' && patient.cas.exploration)) continue;
+        if (key === 'insurance') syncPatientInsurance(patient);
         patient.usedRealismRules ??= [];
         if (realismRules[key] && !patient.usedRealismRules.includes(key)) patient.usedRealismRules.push(key);
         if (!realismRules[key] && Array.isArray(patient.realismBonusRules)) {
@@ -4534,7 +4543,6 @@ function openRealismSettings() {
         }
         patient.log.push([E.fmt(patient.t), (realismRules[key] ? '开启' : '关闭') + '规则 · ' + rule.name, 'info', patient.t, null, true]);
       }
-      if (key === 'insurance' && realismRules.insurance && S && !S.ins) initInsurance();
       try { localStorage.setItem('life.realismRules', JSON.stringify(realismRules)); } catch (e) {}
       writeWard(beds, activeIdx, newStorageRevision());
       if (S) renderHUD();
@@ -4606,6 +4614,7 @@ function openCostSheet() {
       ['医保支付', '<span id="billReimb"></span>'],
       ['家庭自付', '<span id="billSelf"></span>'],
       ['家庭承受力', '¥' + c.cap + (ins.income ? '（月收入 ¥' + ins.income + '）' : '')],
+      ['预算使用与预计扣分', '<span id="billBudgetScore"></span>'],
       ['起付线 / 封顶', '¥' + ins.ded + ' / ¥' + ins.cap],
     );
   }
@@ -4629,6 +4638,8 @@ function updateCostSheet(c) {
   $('#billEligible').textContent = money(c.eligible);
   $('#billReimb').textContent = money(c.reimb);
   $('#billSelf').textContent = money(c.selfPay);
+  const budget = FINANCE.budgetAssessment(c);
+  $('#billBudgetScore').textContent = budget ? `${budget.percent}% · 扣 ${budget.points} 分（50% 内免扣，100% 扣 15 分，200% 封顶扣 30 分）` : '无预算';
   const warn = $('#dWarn');
   warn.textContent = c.selfPay > c.cap ? '自付已超过家庭承受能力。' : '';
   warn.style.display = warn.textContent ? 'block' : 'none';
@@ -4685,6 +4696,10 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.58.3', notes: [
+    '开启医保与自付后按实际家庭自付占预算的比例计分：用至 50% 免扣，用满扣 15 分，达到两倍封顶扣 30 分，中间按比例计算。',
+    '费用明细可查看预计扣分，结算保留本例的自付、预算和扣分。普通模式及无病探索免扣费用分。',
+  ] },
   { v: '1.58.2', notes: [
     '热射病随机出现率降低。早期患者以迅速全身降温为主，院前已降温的后续阶段患者需根据交接、肝功能和凝血等检查判断病程。',
     '随机接诊中，高钾病例的抽取率有所下降。肾损伤等疾病引起的血钾升高仍随病程变化。',

@@ -171,6 +171,7 @@ async function testFailedDischarge(page) {
   const summary = page.locator('.case-review-summary');
   assert.equal(await summary.locator('dt:has-text("结算时启用") + dd').innerText(), '真实出院');
   assert.equal(await summary.locator('dt:has-text("本例曾启用") + dd').innerText(), '医保与自付、真实出院');
+  assert.equal(await page.locator('.case-review-score').getByText(/家庭自付/).count(), 0);
 }
 
 async function testSuccessfulDischarges(page, status) {
@@ -192,6 +193,13 @@ async function testSuccessfulDischarges(page, status) {
     await assertRules(page, true, true, true);
     await page.locator('#sheetClose').click();
   }
+  if (!early) {
+    await page.evaluate(() => {
+      const patient = window.__LIFE_GAME.S;
+      window.LIFE_FINANCE.initInsurance(patient, '异地自费');
+      patient.cost = patient.ins.oopCap * 2;
+    });
+  }
   await assertSignedOutcome(page, await openSigning(page), status);
   const score = page.locator('.case-review-score');
   const deduction = score.getByRole('row', { name: /出院条件未达标/ });
@@ -200,13 +208,15 @@ async function testSuccessfulDischarges(page, status) {
   const bonusRows = score.getByRole('row', { name: /现实模式加分/ });
   assert.deepEqual(await bonusRows.allTextContents(), early ? ['现实模式加分（真实出院）+15'] :
     ['现实模式加分（医保与自付）+15', '现实模式加分（真实出院）+15', '现实模式加分（禁用暂停）+15']);
-  const total = early ? '85 / 115' : '145 / 145';
+  const total = early ? '85 / 115' : '115 / 145';
   assert.equal(await score.getByRole('row', { name: /最终得分/ }).locator('td').innerText(), total);
   if (!early) {
     await page.reload();
     await page.locator('#lobby [data-act="records"]').click();
     await page.locator('#sheet.on').getByText('出院规则测试病例', { exact: true }).click();
     assert.equal(await score.getByRole('row', { name: /最终得分/ }).locator('td').innerText(), total);
+    assert.match(await score.getByRole('row', { name: /家庭自付预算/ }).innerText(), /−30/);
+    assert.match(await score.locator('p').first().innerText(), /200%.*扣 30 分/);
   }
 }
 

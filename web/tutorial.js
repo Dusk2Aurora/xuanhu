@@ -162,7 +162,7 @@ const PAGES = [
       <div class="tut-row"><b>4–5</b><span>三种病理 + 基础病 + 特殊体质，初始病史逐级减少。</span></div>
       <div class="tut-row"><b>6 急诊首诊</b><span>病情同 5 级，但病历几乎空白，全靠自己取证。</span></div>
       <div class="tut-h" style="margin-top:14px">三个现实规则（可独立开关）</div>
-      <div class="tut-row"><b>医保与自付</b><span>计床位费与药费，自付超上限影响评分。</span></div>
+      <div class="tut-row"><b>医保与自付</b><span>家庭自付用到预算的一半免扣，用满扣 15 分，达到两倍扣 30 分封顶。</span></div>
       <div class="tut-row"><b>真实出院</b><span>允许签字放人，但可能扣分或判失败。</span></div>
       <div class="tut-row"><b>禁用暂停</b><span>不能停表，必须在流动的时间里决策。</span></div>`,
   },

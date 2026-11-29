@@ -453,23 +453,40 @@ function roundTrip(S) {
 
 {
   const S = bed();
-  S.cost = 1040;
-  assert.equal(E.finalScore(S), 98, '普通诊疗费用仍使用原有评分规则');
+  FINANCE.initInsurance(S, '异地自费');
+  S.ins.oopCap = 10000;
+  S.insuranceActive = true;
+  for (const [cost, points] of [[4000, 0], [5000, 0], [7500, 7.5], [10000, 15], [15000, 22.5], [20000, 30], [80000, 30]]) {
+    S.cost = cost;
+    assert.equal(E.scoreBreakdown(S).costAssessment.points, points);
+  }
+  S.insuranceActive = false;
+  assert.equal(E.finalScore(S), 100, '关闭医保后即使保留了参保资料也免扣');
+  S.insuranceActive = true;
+  const exploration = E.create({ ...scenario(), exploration: true }, identity);
+  Object.assign(exploration, { insuranceActive: true, ins: S.ins, cost: 30000 });
+  assert.equal(E.finalScore(exploration), 100, '探索用药与检查可自由试验');
+  S.cost = 10000;
+  assert.equal(E.finalScore({ ...S, discharged: true }), 85, '用满预算实际扣 15 分，即使及时出院');
+  FINANCE.initInsurance(S, '职工医保');
+  const assessed = E.scoreBreakdown(S).costAssessment;
+  assert.equal(assessed.selfPay, FINANCE.costSummary(S).selfPay);
+  assert.equal(assessed.points, 0, '以报销后的实际自付计算');
   act(S, 'vaEcmo');
   const fab = SUB.byId('digoxinFab');
   assert.ok(E.give(S, fab.id) > 0);
   assert.equal(S.rescueDrugCost, fab.cost);
-  assert.equal(E.finalScore(S), 98);
+  assert.equal(E.finalScore(S), 70, '昂贵设备和药物按实际自付计入预算');
 
   S.clot = 0.5;
   S.hematoma = 0.2;
   S.diagnosticReports.push({ type: 'ctpa', rows: [{ label: '肺动脉', flag: '异常' }] });
   assert.deepEqual(PE_INTERVENTION.start(S), { ok: true });
-  assert.equal(S.cost, 1040 + 45000 + fab.cost + PE_INTERVENTION.cost);
-  assert.equal(E.finalScore(S), 98, '实际记账的设备、救援药和取栓费用独立于临床分');
+  assert.equal(S.cost, 10000 + 45000 + fab.cost + PE_INTERVENTION.cost);
+  assert.equal(E.finalScore(S), 70, '超过两倍预算仍封顶扣 30 分');
   S.penalties = 1;
   S.penaltyReasons = [{ label: '缺乏用药指征', count: 1 }];
-  assert.equal(E.finalScore(S), 92, '评分仍执行失当用药的带教扣分');
+  assert.equal(E.finalScore(S), 64, '评分仍执行失当用药的带教扣分');
 }
 
 console.log('高级设备：逐床状态、计费、病理效应、撤除评估、脑电与旧档通过');

@@ -208,7 +208,8 @@ function check(name, ok, detail) { out.push({ name, ok, detail }); }
 }
 
 {
-  const s = { arrests: 1, t: 3600, cost: 920, death: {}, penalties: 2, penaltyReasons: [{ label: '重复处置', count: 1 }] };
+  const s = { arrests: 1, t: 3600, cost: 8000, insuranceActive: true, ins: { rate: 0, ded: 0, cap: 0, oopCap: 15000 },
+    death: {}, penalties: 2, penaltyReasons: [{ label: '重复处置', count: 1 }] };
   const report = E.scoreBreakdown(s);
   check('结算分数可由明细逐项还原', report.score === 20 && E.finalScore(s) === 20 &&
     report.base + report.items.reduce((n, item) => n + item.delta, 0) === 20 &&

@@ -4051,9 +4051,6 @@ function scoreBreakdown(S) {
   if (dischargeStatus === 'penalized') add('出院条件未达标', -30);
   if (dischargeStatus === 'failed') add('出院存在重大问题', -base);
   if (S.death) add('死亡结局', -45);
-  const interventionCost = PE_INTERVENTION.billedCost(S) + (S.essentialProcedureCost || 0);
-  const routineCost = S.cost - (S.deviceCost || 0) - (S.rescueDrugCost || 0) - interventionCost;
-  add('诊疗费用', -Math.min(15, Math.max(0, (routineCost - 800) / 120)));
 
   for (const { reason, count, points } of S.actionDeductions || []) {
     const repeats = count > 1 ? `，${count} 次` : '';
@@ -4088,6 +4085,12 @@ function scoreBreakdown(S) {
     }
   }
 
+  const costAssessment = S.insuranceActive && !S.cas?.exploration ? FINANCE.budgetAssessment(FINANCE.costSummary(S)) : null;
+  if (costAssessment && costAssessment.points > 0) {
+    // 先结算临床分的上限，及时出院的溢出奖励不会抵消费用扣分。
+    if (subtotal > base) add('100 分封顶', base - subtotal);
+    add('家庭自付预算', -costAssessment.points);
+  }
   const rounded = Math.round(subtotal);
   if (Number.isFinite(subtotal) && rounded !== subtotal) {
     items.push({ label: '四舍五入', delta: rounded - subtotal });
@@ -4104,7 +4107,7 @@ function scoreBreakdown(S) {
       realismBonus += REALISM_BONUS.points;
     }
   }
-  return { base, items, score: clinicalScore + realismBonus, maxScore: base + realismBonus };
+  return { base, items, costAssessment, score: clinicalScore + realismBonus, maxScore: base + realismBonus };
 }
 
 function finalScore(S) {

@@ -398,7 +398,7 @@ function init(S, fixedDifficulty = 1) {
     S.intake = upgradeIntake(S, S.intake);
     return S.intake;
   }
-  const difficulty = Math.max(1, Math.min(6, Math.trunc((S.diff ?? S.cas?.diff ?? fixedDifficulty) || 1)));
+  const difficulty = Math.max(1, Math.min(7, Math.trunc((S.diff ?? S.cas?.diff ?? fixedDifficulty) || 1)));
   const admission = atAdmission(S);
   const admissionCanSpeak = !patientUnavailable(admission);
   const plan = planFor(S, admissionCanSpeak);
@@ -434,8 +434,8 @@ function init(S, fixedDifficulty = 1) {
       (['present', 'prehospital'].includes(fact.section) ? 2 : 0) + (fact.section === 'allergies' ? 1 : 0);
     return rank(b) - rank(a);
   });
-  const visibleFraction = [1, 0.75, 0.50, 0.30, 0.15, 0][difficulty - 1];
-  const count = difficulty < 6 && ranked.length ? Math.max(1, Math.round(ranked.length * visibleFraction)) : 0;
+  const visibleFraction = [1, 0.75, 0.50, 0.30, 0.15][difficulty - 1] ?? 0;
+  const count = visibleFraction && ranked.length ? Math.max(1, Math.round(ranked.length * visibleFraction)) : 0;
   const known = ranked.slice(0, count).map(({ fact, source }) => evidence(fact, source, 0));
   const selfReportLimits = chooseSelfReportLimits(S, difficulty, plan.facts, contacts);
   S.intake = { version: VERSION, difficulty, contacts, chief, known, admissionCanSpeak, selfReportLimits, personalHistory: true };

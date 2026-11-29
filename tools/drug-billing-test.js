@@ -279,7 +279,7 @@ for (const sub of SUB.ALL) {
 {
   const esmolol = SUB.byId('esmolol');
   const route = esmolol.routes[0];
-  const scenario = CASEGEN.generate(6, 101, ['aorticDissection']);
+  const scenario = CASEGEN.generate(7, 101, ['aorticDissection']);
   const S = bed(105, scenario), control = bed(105, scenario);
   const advance = (patient, minutes) => {
     for (let second = 0; second < minutes * 60; second += 2) {

@@ -8,7 +8,7 @@ const intake = require('../prototype/intake.js');
 const share = require('../prototype/share.js');
 
 const rescueDrugs = ['pcc4', 'idarucizumab', 'digoxinFab', 'glucarpidase', 'fibrinogenConcentrate'];
-const bed = (id, seed = 101) => E.create(G.generate(6, seed, [id]));
+const bed = (id, seed = 101) => E.create(G.generate(7, seed, [id]));
 
 assert.ok(substances.search('4f-pcc').some(drug => drug.id === 'pcc4'));
 assert.ok(substances.search('glucarpidase').some(drug => drug.id === 'glucarpidase'));
@@ -164,7 +164,7 @@ for (const drug of ['fibrinogenConcentrate', 'cryoprecipitate']) {
 {
   const ids = new Set(['warfarinBleed', 'dabigatranBleed', 'digoxinTox', 'mtxDelayed', 'fibrinogenBleed']);
   for (let seed = 0; seed < 1000 && ids.size; seed++) {
-    const spec = G.generate(6, seed);
+    const spec = G.generate(7, seed);
     if (!ids.delete(spec.cases[0])) continue;
     const older = G.generateVersion(1, seed, 4);
     assert.notEqual(older.cases[0], spec.cases[0]);
@@ -172,6 +172,7 @@ for (const drug of ['fibrinogenConcentrate', 'cryoprecipitate']) {
       const S = E.create(entry);
       const parsed = share.parse(share.make(S));
       assert.ok(parsed.ok);
+      assert.deepEqual([parsed.data.g, parsed.data.d], [entry.genVersion, entry.diff]);
       const rebuilt = share.rebuild(parsed.data, E);
       assert.deepEqual(rebuilt.cas.cases, S.cas.cases);
       assert.deepEqual(rebuilt.cas.init, S.cas.init);
@@ -180,6 +181,7 @@ for (const drug of ['fibrinogenConcentrate', 'cryoprecipitate']) {
     }
   }
   assert.equal(ids.size, 0);
+  assert.equal(share.rebuild({ c: 'gen', g: 9, d: 7, s: 3 }, E), null);
 }
 
 console.log('救援药针对性、输注、病例证据、快速血气及会诊码验证通过');

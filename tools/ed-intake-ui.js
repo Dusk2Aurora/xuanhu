@@ -1,6 +1,86 @@
 const assert = require('node:assert/strict');
 const { launchBrowser, gameUrl, enterWard } = require('./browser');
 
+// A consultation code emitted by v9 for the old level-6 NSTEMI case, seed 3.
+const legacyConsult = 'HX1-eyJ2IjoxLCJjIjoiZ2VuIiwicyI6MywiZyI6OSwiZCI6NiwicCI6eyJuIjoi6YOR5oKmIiwieCI6IuWlsyIsImEiOjQzLCJ3Ijo1MSwiaCI6MTU5fSwidCI6MCwibyI6Im9wZW4iLCJhIjpbXX0-thfd';
+
+async function selectDifficulty(page, label) {
+  await page.locator('#lobby [data-act="diff"]').click();
+  const rows = page.locator('#sheetList');
+  await rows.getByText('病例难度', { exact: true }).click();
+  await rows.getByRole('button', { name: label }).click();
+}
+
+async function admissionKey(page) {
+  return page.evaluate(() => {
+    const { S } = window.__LIFE_GAME;
+    return {
+      cases: S.cas.cases, name: S.cas.name, seed: S.seed, genVersion: S.cas.genVersion,
+      diff: S.diff, intakeDifficulty: S.intake.difficulty, known: S.intake.known.length, patient: S.patient,
+    };
+  });
+}
+
+async function openConsult(page) {
+  await page.locator('#btnMenu').click();
+  await page.locator('#sheetList').getByText('会诊', { exact: true }).click();
+}
+
+async function takeConsult(page, code, label) {
+  await page.locator('#cIn').fill(code);
+  await page.locator('#cParse').click();
+  assert.match(await page.locator('#cPreview').innerText(), label);
+  await page.locator('#cTake').click();
+}
+
+async function checkSpecialtyIntake(page) {
+  await page.reload();
+  await selectDifficulty(page, /7 专科首诊/);
+  await page.reload();
+  const admit = page.locator('#lobby [data-new]');
+  assert.match(await admit.innerText(), /专科首诊/);
+  await page.evaluate(() => {
+    const generate = window.CASEGEN.generate;
+    window.CASEGEN.generate = difficulty => generate(difficulty, 3);
+  });
+  await enterWard(page, { admit: true });
+  const seventh = await admissionKey(page);
+  assert.deepEqual(seventh.cases, ['nstemi']);
+  assert.deepEqual([seventh.seed, seventh.genVersion, seventh.diff, seventh.intakeDifficulty, seventh.known], [3, 10, 7, 7, 0]);
+
+  await openConsult(page);
+  await page.locator('#cMake').click();
+  const currentConsult = await page.locator('#cShareOut').inputValue();
+  const shared = await page.evaluate(code => window.SHARE.parse(code).data, currentConsult);
+  assert.deepEqual([shared.g, shared.d, shared.sc], [10, 7, undefined]);
+  await takeConsult(page, currentConsult, /第 7 级 · 专科首诊/);
+  assert.deepEqual(await admissionKey(page), seventh);
+
+  await page.evaluate(() => {
+    const { S, E } = window.__LIFE_GAME;
+    E.endCase(S, 'death', '测试结局');
+    window.tickWard();
+  });
+  await page.locator('#detail.on .case-review-score').waitFor();
+  await page.reload();
+  await page.locator('#lobby [data-act="records"]').click();
+  await page.locator('#sheetList').getByText(seventh.name, { exact: true }).click();
+  assert.match(await page.locator('#detail.on').innerText(), /7 · 专科首诊/);
+  await page.getByRole('button', { name: '重开本病例', exact: true }).click();
+  const intro = page.locator('#admissionIntro');
+  await intro.click();
+  await intro.waitFor({ state: 'detached' });
+  assert.deepEqual(await admissionKey(page), seventh);
+
+  await openConsult(page);
+  await takeConsult(page, legacyConsult, /第 6 级 · 急诊首诊/);
+  const legacy = { ...seventh, genVersion: 9, diff: 6, intakeDifficulty: 6 };
+  assert.deepEqual(await admissionKey(page), legacy);
+  await page.reload();
+  await enterWard(page);
+  assert.deepEqual(await admissionKey(page), legacy);
+}
+
 async function checkPresentationWarmup(page) {
   for (const fatal of [true, false]) {
     const result = await page.evaluate(fatal => {
@@ -83,9 +163,7 @@ async function main() {
     const rows = page.locator('#sheetList');
     const choose = async name => rows.getByText(name, { exact: true }).click();
     const close = async () => page.locator('#sheetClose').click();
-    await page.locator('#lobby [data-act="diff"]').click();
-    await choose('病例难度');
-    await rows.getByRole('button', { name: /6 急诊首诊/ }).click();
+    await selectDifficulty(page, /6 急诊首诊/);
     await checkPresentationWarmup(page);
     await page.evaluate(() => window.__LIFE_GAME.startCase(window.CASEGEN.generate(6, 123), true));
     await page.locator('#admissionIntro').click();
@@ -189,8 +267,9 @@ async function main() {
     assert.match(await score.getByRole('row', { name: /处置扣分.*误用非同步电击/ }).innerText(), /−5/);
     assert.equal(await score.getByRole('row', { name: /带教扣分/ }).count(), 0);
     assert.match(await page.locator('.case-review-log').innerText(), /误用非同步电击.*扣 5 分/);
+    await checkSpecialtyIntake(page);
     assert.deepEqual(errors, []);
-    console.log('Presentation warmup, emergency intake, report reload, discharge menu and visible action deductions passed.');
+    console.log('Presentation warmup, emergency intake, report reload, action deductions and specialty handoff passed.');
   } finally {
     await browser.close();
   }

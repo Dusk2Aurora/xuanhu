@@ -13,20 +13,28 @@
 (function (root) {
 'use strict';
 const clamp = (x,a,b)=>Math.min(b,Math.max(a,x));
-const VERSION = 9;
+const VERSION = 10;
 const HEATSTROKE_COURSE_VERSION = 8;
 const CASE_FREQUENCY_VERSION = 8;
+const SPECIALIST_CASES_VERSION = 9;
+const SPECIALIST_DIFFICULTY_VERSION = 10;
 const EMERGENCY_CASES = root.EMERGENCY_CASES || (typeof module !== 'undefined' && module.exports ? require('./emergency-cases.js') : null);
 const CARDIAC_EMERGENCIES = root.CARDIAC_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./cardiac-emergencies.js') : null);
 const CORONARY_EMERGENCIES = root.CORONARY_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./coronary-emergencies.js') : null);
 const specialistCases = [...CARDIAC_EMERGENCIES.modules, ...CORONARY_EMERGENCIES.modules];
 const advancedCaseIds = new Set([
+  ...specialistCases.map(module => module.id),
   'aorticDissection', 'aorticDissectionB', 'mtxDelayed', 'digoxinTox', 'warfarinBleed',
   'dabigatranBleed', 'fibrinogenBleed', 'thyroid', 'myxedema', 'tca',
 ]);
 
+function maximumDifficulty(version = VERSION) {
+  return version >= SPECIALIST_DIFFICULTY_VERSION ? 7 : 6;
+}
+
 function minimumDifficulty(module, version = VERSION) {
-  return version >= 9 && advancedCaseIds.has(module.id) ? 6 : module.minDifficulty ?? 1;
+  return version >= SPECIALIST_CASES_VERSION && advancedCaseIds.has(module.id)
+    ? maximumDifficulty(version) : module.minDifficulty ?? 1;
 }
 const traitsApi = root.TRAITS || (typeof module !== 'undefined' && module.exports ? require('./traits.js') : null);
 const substances = root.SUBSTANCES || (typeof module !== 'undefined' && module.exports ? require('./substances.js') : null);
@@ -1462,7 +1470,8 @@ function generateVersion(difficulty, seed, version, only) {
 function generateCase(difficulty, seed, only, genVersion) {
   const legacy = genVersion === 1;
   const unified = genVersion >= 3;
-  const intakeDifficulty = clamp(difficulty || 2, 1, 6);
+  const maxDifficulty = maximumDifficulty(genVersion);
+  const intakeDifficulty = clamp(difficulty || 2, 1, maxDifficulty);
   const diff = Math.min(intakeDifficulty, 5);
   const actualSeed = seed == null ? (Date.now() & 0x7fffffff) : seed;
   const rnd = mulberry32(actualSeed);
@@ -1479,12 +1488,12 @@ function generateCase(difficulty, seed, only, genVersion) {
   const specialistDraw = mulberry32(actualSeed ^ 0x4ca2f019);
   let primary;
   if (only?.length) {
-    if (genVersion >= 9 && intakeDifficulty < 6 &&
-        eligible.some(m => only.includes(m.id) && minimumDifficulty(m, genVersion) === 6)) {
-      throw new RangeError('该专科病例限难度 6 及以上');
+    if (genVersion >= SPECIALIST_CASES_VERSION && intakeDifficulty < maxDifficulty &&
+        eligible.some(m => only.includes(m.id) && minimumDifficulty(m, genVersion) === maxDifficulty)) {
+      throw new RangeError(`该专科病例限难度 ${maxDifficulty} 及以上`);
     }
     primary = only.map(id => eligible.find(m => m.id === id)).filter(Boolean).slice(0, nMods);
-  } else if (genVersion >= 9 && intakeDifficulty >= 6 && specialistDraw() < 0.10) {
+  } else if (genVersion >= SPECIALIST_CASES_VERSION && intakeDifficulty >= maxDifficulty && specialistDraw() < 0.10) {
     primary = pickWeighted(specialistDraw, specialistCases, 1, genVersion);
   } else {
     const pool = eligible.filter(m => !specialistCases.includes(m) && intakeDifficulty >= (m.minDifficulty ?? 1));
@@ -1495,7 +1504,7 @@ function generateCase(difficulty, seed, only, genVersion) {
       primary = pickWeighted(rnd, allowed, nMods, genVersion, redraw);
     }
   }
-  if (genVersion >= 9 && primary.length === 1 && specialistCases.includes(primary[0])) {
+  if (genVersion >= SPECIALIST_CASES_VERSION && primary.length === 1 && specialistCases.includes(primary[0])) {
     primary[0] = CARDIAC_EMERGENCIES.presentation(primary[0], actualSeed);
   }
   if (genVersion >= 6 && !only && primary.length === 1 && EMERGENCY_CASES.rescueCase(primary[0].id) && rnd() < 0.78) {
@@ -1718,7 +1727,7 @@ function step(S, dtSec, E) {
   }
 }
 
-const API = { generate, generateVersion, generateLegacy, minimumDifficulty, admissionNarrative, vascularTone, step, MODULES, BASE, VERSION };
+const API = { generate, generateVersion, generateLegacy, minimumDifficulty, maximumDifficulty, admissionNarrative, vascularTone, step, MODULES, BASE, VERSION };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 root.CASEGEN = API;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -834,9 +834,9 @@ if (require.main === module) {
        对它们只要求不放任出院，不强制死亡比例 */
     const SLOW_DEATH = ['hyponatremia', 'myxedema'];
     // 专科病例包含有脉稳定型，留观期间强制死亡会扭曲自然病程。
-    const specialist = (m.since ?? 1) > HISTORICAL_TEACHING_VERSION && G.minimumDifficulty(m) === 6;
+    const specialist = (m.since ?? 1) > HISTORICAL_TEACHING_VERSION && G.minimumDifficulty(m) === G.maximumDifficulty();
     const needDeath = specialist || SLOW_DEATH.includes(m.id) ? 0 : 0.7;
-    const requiredHints = specialist ? 0 : 2; // 急诊首诊依靠主动取得证据。
+    const requiredHints = specialist ? 0 : 2; // 专科首诊依靠主动取得证据。
     const ok = treatOk / SEEDS.length >= 0.9
             && noneBad === untreated.length
             && noneDead >= untreated.length * needDeath

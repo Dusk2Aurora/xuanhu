@@ -63,7 +63,7 @@ function step(S, seconds) {
 }
 
 function admit(tag, seed) {
-  return E.create(G.generate(6, seed, [tag]));
+  return E.create(G.generate(7, seed, [tag]));
 }
 
 function testCardiacEmergencies() {

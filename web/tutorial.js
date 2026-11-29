@@ -43,7 +43,7 @@ const PAGES = [
       <div class="tut-row"><b>来源</b><span>患者自述、家属转述、现场目击、急救交接、既往病历。同一件事不同来源可能说法不同。</span></div>
       <div class="tut-row"><b>主题</b><span>现病史、既往史、用药与暴露、药物过敏、院前情况。</span></div>
       <div class="tut-row"><b>先问什么</b><span>起病时间、诱因、进展、伴随症状、用过什么药、有没有过敏。</span></div>
-      <div class="tut-row"><b>急诊首诊</b><span>难度 6 入院时只给来诊线索和首测。患者可能漏述或隐瞒病史，需结合不同来源、查体和检查取证。</span></div>
+      <div class="tut-row"><b>急诊首诊</b><span>从难度 6 起，入院时只给来诊线索和首测。患者可能漏述或隐瞒病史，需结合不同来源、查体和检查取证。</span></div>
       <div class="tut-note">问诊不花时间也不花钱，是性价比最高的信息源。先把能问的都问了。</div>`,
   },
   {
@@ -156,12 +156,12 @@ const PAGES = [
   },
   {
     id: 'mode', title: '难度与现实规则', html: `
-      <div class="tut-h">六档难度</div>
+      <div class="tut-h">七档难度</div>
       <div class="tut-row"><b>1–2</b><span>单一病理，病史完整。适合熟悉操作。</span></div>
       <div class="tut-row"><b>3</b><span>两种病理叠加，开始互相影响。</span></div>
       <div class="tut-row"><b>4–5</b><span>三种病理 + 基础病 + 特殊体质，初始病史逐级减少。</span></div>
-      <div class="tut-row"><b>6 急诊首诊</b><span>专科危重病例，自主取证。</span></div>
-      <div class="tut-row"><b>专科病例</b><span>包括复杂心律失常、复杂冠脉、主动脉夹层分型、凝血急症、药物中毒和内分泌危象。</span></div>
+      <div class="tut-row"><b>6 急诊首诊</b><span>常规急诊病例，自主问诊取证，操作可能失败。</span></div>
+      <div class="tut-row"><b>7 专科首诊</b><span>沿用首诊规则，还可能遇到复杂心律失常、主动脉夹层或少见中毒。</span></div>
       <div class="tut-h" style="margin-top:14px">三个现实规则（可独立开关）</div>
       <div class="tut-row"><b>医保与自付</b><span>家庭自付用到预算的一半免扣，用满扣 15 分，达到两倍扣 30 分封顶。</span></div>
       <div class="tut-row"><b>真实出院</b><span>允许签字放人，但可能扣分或判失败。</span></div>

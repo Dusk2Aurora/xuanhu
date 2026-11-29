@@ -19,7 +19,7 @@ async function main() {
         scan: E.TESTS.aorta_cta.name, surgery: E.ACTIONS.aortic_replacement.name, tevar: E.ACTIONS.tevar.name,
         bypass: E.ADVANCED_DEVICES.aorticBypass.name };
     }, { id, difficulty, seed });
-    const options = await start('aorticDissection', { difficulty: 6 });
+    const options = await start('aorticDissection', { difficulty: 7 });
     await page.locator('#admissionIntro').click();
     const rows = page.locator('#sheetList');
     const choose = text => rows.getByText(text, { exact: true }).click();
@@ -69,7 +69,7 @@ async function main() {
     await runClock(13 * 60);
     assert.equal(await page.evaluate(() => window.LIFE.advancedDevice(window.__LIFE_GAME.S, 'aorticBypass').phase), 'rewarming');
 
-    await start('aorticDissectionB', { difficulty: 6, seed: 11 });
+    await start('aorticDissectionB', { difficulty: 7, seed: 11 });
     await page.locator('#admissionIntro').click();
     await page.locator('#btnBody').click();
     await choose(options.group);

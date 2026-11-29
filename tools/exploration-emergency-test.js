@@ -323,7 +323,7 @@ function arrest(C) {
   action.apply(aorta);
   assert.equal(aorta.aorticSurgeryStartedAt, undefined);
 
-  const bedside = E.create(G.generate(6, 101, ['aorticDissection']), patient);
+  const bedside = E.create(G.generate(7, 101, ['aorticDissection']), patient);
   bedside.diagnosticReports.push(aorta.diagnosticReports.at(-1));
   assert.equal(E.advancedDeviceAction(bedside, 'ttm', true).ok, true);
   bedside.temp = 33.5;

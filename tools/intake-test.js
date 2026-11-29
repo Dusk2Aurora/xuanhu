@@ -11,31 +11,38 @@ function discover(S, chart) {
   return I.view(S).known;
 }
 
+function clinicalCase({ genVersion, diff, init, ...spec }) {
+  const { genVersion: initVersion, diff: initDifficulty, ...clinicalInit } = init;
+  return JSON.parse(JSON.stringify({ ...spec, init: clinicalInit }));
+}
+
 {
   const ids = new Set(['aorticDissection','aorticDissectionB','mtxDelayed','digoxinTox','warfarinBleed',
     'dabigatranBleed','fibrinogenBleed','thyroid','myxedema','tca','atrialFibrillationRvr','avnrt',
     'completeHeartBlock','monomorphicVt','nstemi','inferiorRvMi']);
-  assert.deepEqual(new Set(G.MODULES.filter(m => G.minimumDifficulty(m) === 6).map(m => m.id)), ids);
-  const newIds = new Set(G.MODULES.filter(m => m.since === 9).map(m => m.id));
+  assert.deepEqual(new Set(G.MODULES.filter(m => G.minimumDifficulty(m) === 7).map(m => m.id)), ids);
+  const v9SpecialistIds = new Set(G.MODULES.filter(m => m.since === 9).map(m => m.id));
   const seen = new Set();
   for (const id of ids) {
-    assert.throws(() => G.generate(5, 2, [id]), /难度 6/);
-    if (!newIds.has(id)) assert.deepEqual(G.generateVersion(5, 2, 8, [id]).cases, [id]);
+    assert.throws(() => G.generate(5, 2, [id]), /难度 7/);
+    assert.throws(() => G.generate(6, 2, [id]), /难度 7/);
+    assert.throws(() => G.generate(6, 2, ['dka', id]), /难度 7/);
+    assert.deepEqual(G.generateVersion(6, 2, 9, [id]).cases, [id]);
+    if (!v9SpecialistIds.has(id)) assert.deepEqual(G.generateVersion(5, 2, 8, [id]).cases, [id]);
   }
-  for (let difficulty = 1; difficulty <= 6; difficulty++) {
+  for (let difficulty = 1; difficulty <= 7; difficulty++) {
     for (let seed = 0; seed < 2048; seed++) {
       const current = G.generate(difficulty, seed);
-      const old = G.generateVersion(difficulty, seed, 8);
-      assert.ok(old.cases.every(id => !newIds.has(id)));
-      for (const id of current.cases.filter(id => ids.has(id))) {
-        assert.equal(difficulty, 6);
-        seen.add(id);
-      }
-      if (current.cases.some(id => newIds.has(id))) assert.equal(current.cases.length, 1);
-      else if (difficulty === 6 || old.cases.every(id => !ids.has(id))) {
-        assert.deepEqual(current.cases, old.cases);
-        assert.deepEqual(current.patient, old.patient);
-      }
+      const oldDifficulty = difficulty < 6 ? difficulty : difficulty - 1;
+      const old = G.generateVersion(oldDifficulty, seed, 9);
+      assert.equal(current.diff, difficulty);
+      assert.equal(current.init.diff, difficulty);
+      if (difficulty < 7) assert.ok(current.cases.every(id => !ids.has(id)));
+      else for (const id of current.cases.filter(id => ids.has(id))) seen.add(id);
+      if (current.cases.some(id => v9SpecialistIds.has(id))) assert.equal(current.cases.length, 1);
+      assert.deepEqual(current.cases, old.cases);
+      assert.deepEqual(current.patient, old.patient);
+      if (difficulty >= 6) assert.deepEqual(clinicalCase(current), clinicalCase(old));
     }
   }
   assert.deepEqual(seen, ids);
@@ -44,7 +51,7 @@ function discover(S, chart) {
 for (const module of G.MODULES) {
   for (const seed of [1, 42, 170, 457]) {
     let previousCount = Infinity;
-    for (let difficulty = G.minimumDifficulty(module); difficulty <= 6; difficulty++) {
+    for (let difficulty = G.minimumDifficulty(module); difficulty <= 7; difficulty++) {
       const S = E.create(G.generate(difficulty, seed, [module.id]));
       const chart = I.view(S);
       assert.equal(chart.difficulty, difficulty);
@@ -53,7 +60,7 @@ for (const module of G.MODULES) {
       assert.ok(chart.chief.source !== 'patient' || S.gcs >= 13, module.id);
       assert.ok(chart.known.length <= previousCount, `${module.id}, level ${difficulty}`);
       previousCount = chart.known.length;
-      if (difficulty === 6) {
+      if (difficulty >= 6) {
         assert.equal(chart.known.length, 0);
         const known = discover(S, chart);
         assert.ok(known.length > 0, `${module.id} must have a source for more information`);
@@ -68,10 +75,6 @@ for (const seed of [...Array.from({ length: 64 }, (_, index) => index + 1), 915]
   const sixth = G.generate(6, seed);
   assert.equal(sixth.init.diff, 6);
   assert.equal(sixth.diff, 6);
-  if (sixth.cases.some(id => G.minimumDifficulty(G.MODULES.find(m => m.id === id)) === 6)) {
-    assert.ok(fifth.cases.every(id => G.minimumDifficulty(G.MODULES.find(m => m.id === id)) < 6));
-    continue;
-  }
   assert.deepEqual(sixth.init, { ...fifth.init, diff: 6 });
   assert.deepEqual(sixth.cases, fifth.cases);
   assert.deepEqual(sixth.patient, fifth.patient);
@@ -83,6 +86,22 @@ for (const seed of [...Array.from({ length: 64 }, (_, index) => index + 1), 915]
   assert.deepEqual(I.view(s5).chief, I.view(s6).chief);
   assert.ok(!I.view(s6).known.length);
   assert.ok(discover(s6, I.view(s6)).length);
+}
+
+for (const seed of [0, 1, 3]) {
+  const old = E.create(G.generateVersion(6, seed, 9));
+  const seventh = E.create(G.generate(7, seed));
+  const sixth = E.create(G.generate(6, seed));
+  assert.deepEqual(I.view(seventh), { ...I.view(old), difficulty: 7 });
+  assert.equal(E.procedureRisk(seventh, 0.1), E.procedureRisk(old, 0.1));
+  assert.ok(E.procedureRisk(sixth, 0.1) >= 0.1);
+  for (let t = 0; t < 60; t += 2) {
+    for (const state of [old, seventh]) {
+      E.tick(state, 2);
+      G.step(state, 2, E);
+    }
+  }
+  assert.deepEqual(E.snapshot(seventh), E.snapshot(old));
 }
 
 for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
@@ -109,7 +128,7 @@ assert.match(fireExposure, /火场.*烟气/);
 assert.match(fireExposure, /火场.*高温/);
 assert.doesNotMatch(fireExposure, /燃气热水器|四小时/);
 
-const ingestion = E.create(G.generate(6, 42, ['tca', 'apap']));
+const ingestion = E.create(G.generate(7, 42, ['tca', 'apap']));
 assert.equal(I.view(ingestion).chief.source, 'ems');
 ingestion.gcs = 15;
 const ingested = I.ask(ingestion, 'patient', 'medications').evidence;

@@ -6,7 +6,7 @@ require('../prototype/substances');
 
 const minute = 60;
 const patient = { name:'冠脉流程患者', sex:'男', age:60, weight:72, height:172 };
-const admit = (id, seed = 19) => E.create(G.generate(6, seed, [id]), patient);
+const admit = (id, seed = 19) => E.create(G.generate(7, seed, [id]), patient);
 const last = (S, type) => E.reports(S, type).at(-1);
 
 function run(S, seconds) {

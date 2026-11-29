@@ -602,7 +602,7 @@ function roundTrip(S) {
 
 {
   const id = 'aorticBypass';
-  const S = E.create(CASEGEN.generate(6, 101, ['aorticDissection']), identity);
+  const S = E.create(CASEGEN.generate(7, 101, ['aorticDissection']), identity);
   E.orderTest(S, 'aorta_cta');
   E.give(S, 'labetalol');
   run(S, S.tests.aorta_cta.readyAt);

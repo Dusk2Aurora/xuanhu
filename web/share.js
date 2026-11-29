@@ -43,7 +43,7 @@
     if (!S || !S.cas) return null;
     const isGen = S.cas.id === 'gen' || S.caseId === 'gen';
     const difficulty = S.intake?.difficulty ?? S.diff ?? S.cas.diff ?? 3;
-    const ed = difficulty === 6;
+    const ed = difficulty >= 6;
     const p = S.patient || {};
     const actions = [];
     for (const g of (S.given || [])) {
@@ -119,7 +119,7 @@
       const difficulty = data.d ?? 3;
       const seed = data.s ?? 0;
       if (!Number.isInteger(version) || version < 1 || version > gen.VERSION ||
-          !Number.isInteger(difficulty) || difficulty < 1 || difficulty > 6 ||
+          !Number.isInteger(difficulty) || difficulty < 1 || difficulty > gen.maximumDifficulty(version) ||
           !Number.isSafeInteger(seed)) return null;
       spec = gen.generateVersion(difficulty, seed, version);
     } else if (typeof spec !== 'string' || !Object.hasOwn(E.CASES, spec)) {

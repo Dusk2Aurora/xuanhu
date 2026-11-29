@@ -412,7 +412,7 @@ E.ACTIONS.pci.apply(before);
 assert.ok(finish(before, 'troponin').values.troponin > initial);
 
 {
-  const S = E.create(CASEGEN.generate(6, 43, ['nstemi']));
+  const S = E.create(CASEGEN.generate(7, 43, ['nstemi']));
   const ecg = finish(S, 'ecg');
   assert.equal(ecg.values.ischemicStDepression, 1);
   assert.equal(ecg.values.acuteStElevation, 0);
@@ -431,7 +431,7 @@ assert.ok(finish(before, 'troponin').values.troponin > initial);
 }
 
 {
-  const S = E.create(CASEGEN.generate(6, 43, ['inferiorRvMi']));
+  const S = E.create(CASEGEN.generate(7, 43, ['inferiorRvMi']));
   const ecg = finish(S, 'ecg');
   assert.equal(ecg.values.inferiorStElevation, 1);
   assert.match(reportText(ecg), /II、III、aVF.*镜像压低/);

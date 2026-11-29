@@ -7,7 +7,22 @@
 const E = window.LIFE;
 const FINANCE = window.LIFE_FINANCE;
 const REALISM_BONUS = E.REALISM_BONUS;
-function isEDIntake(patient) { return (patient?.intake?.difficulty ?? patient?.diff ?? patient?.cas?.diff) >= 6; }
+const CASE_DIFFICULTIES = [
+  ['普通', '单一病理（原 1–2 合并）'],
+  ['重症', '单一病理 + 基础病（原 3–5 合并）'],
+  ['危重', '双病理叠加 + 基础病'],
+  ['极危', '三病理叠加 + 特殊体质'],
+  ['噩梦', '三病理 + 双体质，交接线索有限'],
+  ['急诊首诊', '常见病例，自主取证，有处置风险'],
+  ['专科首诊', '沿用首诊规则，可遇专科与罕见病'],
+];
+function validCaseDifficulty(difficulty) {
+  return Number.isInteger(difficulty) && difficulty >= 1 && difficulty <= CASE_DIFFICULTIES.length;
+}
+function admissionDifficulty(patient) {
+  return patient?.intake?.difficulty ?? patient?.diff ?? patient?.cas?.diff;
+}
+function isEDIntake(patient) { return admissionDifficulty(patient) >= 6; }
 const $ = s => document.querySelector(s);
 const r1 = x => Math.round(x * 10) / 10;
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, ch =>
@@ -67,11 +82,15 @@ const DEBUG_TOOLS = (function () {
 /* 上级医师是否主动提示：默认关闭，改为"求助制"——只在点「问上级」时给提示，其余时候只做给药点评 */
 let autoHint = false;   /* 无障碍：大字号模式（全局缩放 1.10） */   /* 暂停：所有床位都停止推进 */
 let level = (function(){ try { return localStorage.getItem('life.level') || 'intern'; } catch(e){ return 'intern'; } })();
-/* 1–5 级调节病情与交接详略。6 级增加专科病例、限制首诊信息并启用处置风险。 */
-let caseDiff = (function(){
-  try { const v = Number(localStorage.getItem('life.caseDiff')); if (Number.isInteger(v) && v >= 1 && v <= 6) return v; } catch (e) {}
-  return 3;
-})();
+/* 6–7 级限制首诊信息并启用处置风险，7 级接诊专科与罕见病例。 */
+function storedCaseDifficulty() {
+  try {
+    const difficulty = Number(localStorage.getItem('life.caseDiff'));
+    if (validCaseDifficulty(difficulty)) return difficulty;
+  } catch (e) {}
+  return null;
+}
+let caseDiff = storedCaseDifficulty() ?? 3;
 
 const RESET_EPOCH_KEY = 'life.resetEpoch';
 const saveEpoch = readSaveEpoch();
@@ -2421,7 +2440,7 @@ function loadGame() {
     activeIdx = rebuiltActive;
     S = beds[activeIdx].S;
     if (d.level) level = d.level;
-    if (d.caseDiff) caseDiff = d.caseDiff;
+    if (validCaseDifficulty(d.caseDiff)) caseDiff = storedCaseDifficulty() ?? d.caseDiff;
     return true;
   } catch (e) { return false; }
 }
@@ -3489,11 +3508,12 @@ function caseSettingsRows(settings) {
     if (start == null) return end + '（结算时）';
     return start === settings[key] ? end : label(start) + '（接诊） → ' + end + '（结算）';
   }
-  const difficulty = Number.isInteger(settings.difficulty) && CASE_DIFFICULTIES[settings.difficulty - 1];
+  const difficulty = validCaseDifficulty(settings.difficulty) ? caseDifficultyLabel(settings.difficulty) : null;
   return [
     ['指导等级', selection('level', guidance)],
-    ['病例难度', difficulty ? settings.difficulty + ' · ' + difficulty[0] : (settings.fixed ? '固定病例' : '未记录')],
-    ...(settings.fixed && settings.intakeDifficulty ? [['病历难度', String(settings.intakeDifficulty)]] : []),
+    ['病例难度', difficulty ?? (settings.fixed ? '固定病例' : '未记录')],
+    ...(settings.fixed && validCaseDifficulty(settings.intakeDifficulty)
+      ? [['病历难度', caseDifficultyLabel(settings.intakeDifficulty)]] : []),
     ['现实模式', selection('realism', mode)],
     ...(Array.isArray(settings.rules) ? [
       ['结算时启用', ruleNames(settings.rules)],
@@ -3511,7 +3531,7 @@ function archivedCaseRetry(record) {
   const data = parsed.data;
   const difficulty = record.设置?.intakeDifficulty ?? data.d;
   const patient = data.p;
-  if (!Number.isInteger(difficulty) || difficulty < 1 || difficulty > 6 || !patient?.n ||
+  if (!validCaseDifficulty(difficulty) || !patient?.n ||
       !['男', '女'].includes(patient.x) || ![patient.a, patient.w, patient.h].every(value => Number.isFinite(value) && value > 0)) {
     return null;
   }
@@ -3620,7 +3640,7 @@ function appendCaseShare(container, code) {
 function showCaseReview(st, { record }) {
   if (window.SOUND) { if (st.discharged) SOUND.success(); else SOUND.fail(); }
   const failed = st.death || st.dischargeOutcome?.status === 'failed';
-  const difficulty = st.intake?.difficulty ?? st.diff ?? caseDiff;
+  const difficulty = admissionDifficulty(st) ?? caseDiff;
   const insurance = st.admissionInsurance === undefined ? st.ins : st.admissionInsurance;
   openCaseRecord(record, failed ? () => restartAdmission(st.cas, st.patient, difficulty, insurance) : null);
   if (record.新成就?.length) setTimeout(() => toast('🏆 解锁成就：' + escapeHtml(record.新成就.join('、'))), 500);
@@ -3793,7 +3813,8 @@ function buildFeedbackText() {
   try { lines.push('设备：' + navigator.userAgent.slice(0, 90)); } catch (e) {}
   if (S) {
     const ed = isEDIntake(S);
-    lines.push(ed ? '病例难度：6 · 急诊首诊' : '病例编号：' + (S.caseId || '随机') + ' / 难度 ' + (S.diff || caseDiff));
+    const difficulty = admissionDifficulty(S) ?? caseDiff;
+    lines.push(ed ? '病例难度：' + caseDifficultyLabel(difficulty) : '病例编号：' + (S.caseId || '随机') + ' / 难度 ' + difficulty);
     const p = S.patient || {};
     lines.push('病人：' + (p.name || '—') + ' ' + (p.sex || '') + ' ' + (p.age || '') + ' 岁');
     lines.push('游戏时间：' + Math.round((S.t || 0) / 60) + ' 分钟 · ' + caseOutcomeLabel(S));
@@ -3823,7 +3844,7 @@ function buildFeedbackText() {
     } catch (e) {}
     const isGen = !!(S.cas && (S.cas.id === 'gen' || S.caseId === 'gen'));
     const sd = (S.seed != null) ? S.seed : (S.cas && S.cas.seed);
-    if (!ed) lines.push('种子/难度：' + (isGen ? (sd != null ? sd : '随机') : '固定病例') + ' / ' + (S.diff || caseDiff));
+    if (!ed) lines.push('种子/难度：' + (isGen ? (sd != null ? sd : '随机') : '固定病例') + ' / ' + difficulty);
   }
   lines.push('问题描述：（在这里写你遇到的情况）');
   return lines.join('\n');
@@ -3884,7 +3905,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.59.6';
+const APP_VERSION = '1.59.7';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -4199,7 +4220,7 @@ function openConsult() {
     '<div class="sec">我要分享这一例</div>' +
     '<div style="padding:0 12px 12px">' +
       '<div style="font-size:12px;color:var(--ink-3);margin-bottom:8px">' +
-        (isEDIntake(patient) ? '对方可用会诊码重建本例，从急诊首诊开始。' :
+        (isEDIntake(patient) ? '对方可用会诊码重建本例，从首诊开始。' :
           '会诊码包含病例来源、病人身份、处置与结局。对方粘贴后可预览，也可以接手重来。') + '</div>' +
       '<textarea id="cShareOut" readonly style="width:100%;height:88px;padding:10px;border-radius:10px;border:1px solid var(--line);font:12px/1.5 monospace;color:var(--ink);background:var(--subtle);resize:none"></textarea>' +
       '<div style="display:flex;gap:8px;margin-top:8px">' +
@@ -4232,7 +4253,12 @@ function openConsult() {
     const pv = list.querySelector('#cPreview');
     if (!r.ok) { pv.innerHTML = '<div style="color:var(--red);font-size:12.5px">' + escapeHtml(r.err) + '</div>'; return; }
     const d = r.data;
-    const ed = isEDIntake({ diff: d.d });
+    const difficulty = d.d ?? 1;
+    if (!validCaseDifficulty(difficulty)) {
+      pv.innerHTML = '<div style="color:var(--red);font-size:12.5px">会诊病例难度无效</div>';
+      return;
+    }
+    const ed = isEDIntake({ diff: difficulty });
     const p = d.p || {};
     const acts = (ed ? [] : d.a || []).map(([kind, , id, dose, infusion]) => {
       if (kind === 'd' && ['start', 'adjust', 'pause', 'resume', 'stop'].includes(infusion?.pumpAction)) {
@@ -4254,7 +4280,7 @@ function openConsult() {
       '<div style="font-size:13px;line-height:1.7">' +
       '<div><b>会诊病例</b></div>' +
       '<div style="color:var(--ink-3)">病人：' + escapeHtml(p.n || '—') + ' · ' + escapeHtml(p.x) + ' · ' + escapeHtml(p.a) + ' 岁 · ' + escapeHtml(p.w) + ' kg</div>' +
-      (ed ? '<div style="color:var(--ink-3)">第 6 级 · 急诊首诊</div>' + (d.o === 'open' ? '' : outcomeLine) : outcomeLine +
+      (ed ? `<div style="color:var(--ink-3)">第 ${difficulty} 级 · ${CASE_DIFFICULTIES[difficulty - 1][0]}</div>` + (d.o === 'open' ? '' : outcomeLine) : outcomeLine +
         '<div style="margin-top:6px;color:var(--ink-2)">处置 ' + acts.length + ' 条：' + escapeHtml(acts.slice(0, 6).join('；') || '无') + (acts.length > 6 ? ' …' : '') + '</div>') +
       '</div>' +
       '<button id="cTake" class="pill" style="margin-top:10px;padding:10px 16px;cursor:pointer;background:var(--accent-soft);color:var(--accent);font-weight:700">接手这一例</button>';
@@ -4263,7 +4289,7 @@ function openConsult() {
       if (patient !== S || !list.contains(take) || !$('#sheet').classList.contains('on')) return;
       const ns = window.SHARE.rebuild(d, E);
       if (!ns) { toast('无法重建该病例', true); return; }
-      if (installCase(ensurePresentation(ns), true, d.d ?? 1)) {
+      if (installCase(ensurePresentation(ns), true, difficulty)) {
         toast('已接手该会诊病例' + (p.n ? '：' + escapeHtml(p.n) : ''));
       }
     });
@@ -4494,19 +4520,15 @@ function bind() {
 }
 
 function setCaseDiff(v) {
-  caseDiff = Math.max(1, Math.min(6, v | 0));
+  if (!validCaseDifficulty(v)) return;
+  caseDiff = v;
   try { localStorage.setItem('life.caseDiff', String(caseDiff)); } catch (e) {}
   dismissSheet();
-  toast(`病例难度 ${caseDiff} · ${CASE_DIFFICULTIES[caseDiff - 1][0]}`);
+  toast(`病例难度 ${caseDifficultyLabel(caseDiff)}`);
 }
-const CASE_DIFFICULTIES = [
-  ['普通', '单一病理（原 1–2 合并）'],
-  ['重症', '单一病理 + 基础病（原 3–5 合并）'],
-  ['危重', '双病理叠加 + 基础病'],
-  ['极危', '三病理叠加 + 特殊体质'],
-  ['噩梦', '三病理 + 双体质，交接线索有限'],
-  ['急诊首诊', '专科危重病例，自主取证'],
-];
+function caseDifficultyLabel(difficulty) {
+  return `${difficulty} · ${CASE_DIFFICULTIES[difficulty - 1][0]}`;
+}
 function caseDiffRows() {
   return CASE_DIFFICULTIES.map(([name, desc], i) => ({
     n: (i + 1) + ' ' + name + ' · ' + desc, tag: (i + 1) === caseDiff ? '当前' : '', amt: '',
@@ -4515,7 +4537,7 @@ function caseDiffRows() {
 }
 function difficultyRows() {
   return [
-    { n: '病例难度', tag: `${caseDiff} · ${CASE_DIFFICULTIES[caseDiff - 1][0]}`, amt: '调整',
+    { n: '病例难度', tag: caseDifficultyLabel(caseDiff), amt: '调整',
       run: () => openSheet('病例难度', '病情复杂度与入院信息', caseDiffRows()) },
     { n: '指导强度', tag: (MENTOR.LEVELS[level] || MENTOR.LEVELS.intern).name, amt: '调整',
       run: () => openSheet('指导强度', '上级医师说多少', levelRows()) },
@@ -4947,6 +4969,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.59.7', notes: ['第 6 级「急诊首诊」保留自主取证和操作失败，使用常规急诊病例。', '新增第 7 级「专科首诊」，承接原第 6 级的专科与稀有病例及病程强度。旧床位和会诊码仍可继续。'] },
   { v: '1.59.6', notes: ['高级设备新增治疗性血浆置换，重症肝衰可经中心静脉通路启动，按疗程收费。', '修正肝衰先改善后突然恶化的病程。乳果糖缓解脑病，供体凝血因子的暂时作用会标在报告上。', '普通血透按碱缺口补碱，避免连续透析时碳酸氢根持续升高。'] },
   { v: '1.59.5', notes: ['阿莫西林、哌拉西林他唑巴坦的用药卡可开青霉素皮试。观察进度与报告按床位保存。'] },
   { v: '1.59.4', notes: ['失败结算后可重开同一病例。输注记录中，血制品已输量显示两位小数，液体按整毫升显示。'] },
@@ -5230,7 +5253,7 @@ function showLobby() {
     </button>`).join('') + `
     <button type="button" class="bed empty" data-new="${full ? 0 : 1}" ${full ? 'disabled' : ''}>
       <span class="no">${full ? '满' : '+'}</span>
-      <span class="nm">${full ? '床位已满' : '接诊新患者'}<span class="meta">${beds.length} / ${MAX_BEDS} 张床在用${!full && caseDiff === 6 ? ' · 急诊首诊' : ''}</span></span>
+      <span class="nm">${full ? '床位已满' : '接诊新患者'}<span class="meta">${beds.length} / ${MAX_BEDS} 张床在用${!full && caseDiff >= 6 ? ' · ' + CASE_DIFFICULTIES[caseDiff - 1][0] : ''}</span></span>
     </button>
     <button type="button" class="bed empty" data-explore ${full ? 'disabled' : ''}>
       <span class="no">＋</span><span class="nm">无病探索<span class="meta">从健康状态开始 · 自由处置 · 无预算上限</span></span>

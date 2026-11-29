@@ -453,9 +453,10 @@ async function testEmergencyAlerts(browser) {
 
         await page.locator('#bedBar').click();
         const bed = page.locator('#sheet.on').getByRole('button', { name: /床位 2/ });
-        assert.ok((await bed.innerText()).includes(critical));
+        assert.ok((await bed.innerText()).includes('病情危急'));
+        assert.ok(!(await bed.innerText()).includes('请立即'));
         await bed.click();
-        assert.equal(await page.locator('#bedEmergency').innerText(), critical);
+        assert.equal(await page.locator('#bedEmergency').innerText(), '病情危急');
         await page.evaluate(() => {
           window.emergencyFixture = null;
           window.advanceSimulation(420);

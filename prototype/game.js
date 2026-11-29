@@ -2588,6 +2588,20 @@ function monitorReportRows(monitor) {
 }
 
 /* ---------------- 时钟 / 主循环 ---------------- */
+function bedEmergencyLabel(patient) {
+  if (!patient?.running) return '';
+  if (E.isArrest(patient)) {
+    if (patient.rhythm === 'vf') return '室颤';
+    if (patient.rhythm === 'asystole') return '心静止';
+    if (patient.rhythm === 'pea') return '有组织心律伴循环恶化';
+    return '室速伴循环恶化';
+  }
+  const condition = patient.criticalCondition;
+  if (!condition) return '';
+  if (!isEDIntake(patient) && condition.reason) return condition.reason.split('（')[0];
+  return condition.phase === 'critical' ? '病情危急' : '病情恶化';
+}
+
 function bedEmergencyMessage(patient) {
   if (!patient?.running) return '';
   if (E.isArrest(patient)) {
@@ -2854,7 +2868,7 @@ function renderHUD() {
 }
 
 function renderBedEmergency() {
-  const message = bedEmergencyMessage(S);
+  const message = bedEmergencyLabel(S);
   let alert = $('#bedEmergency');
   if (!alert) {
     if (!message) return;
@@ -3400,7 +3414,7 @@ function renderBedBar() {
 }
 
 function bedSeverity(patient) {
-  const emergency = bedEmergencyMessage(patient);
+  const emergency = bedEmergencyLabel(patient);
   if (emergency) return ' · ' + emergency;
   if (patient?.cas.exploration) return ' · 无病探索';
   if (!patient?.running) return '';
@@ -3974,7 +3988,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.60.0';
+const APP_VERSION = '1.60.1';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -5056,6 +5070,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.60.1', notes: ['缩短床旁和床位列表中的危急状态标签，详细操作提示保留在告警中。'] },
   { v: '1.60.0', notes: ['严重低灌注、缺氧及中枢衰竭持续时会发出预警，快进恢复到 1×，为抢救留出时间。死亡结算分别记录直接机制与可追溯的基础病因。', '操作菜单新增独立的「高级支持」折叠分类。首次打开时所有分类收起，手动展开后保留选择。', '亚低温面板移除热射病降温快捷入口，治疗性血浆置换面板移除「查看本床报告」。', '修复术语表连续输入时搜索框失去焦点的问题。'] },
   { v: '1.59.8', notes: ['会诊码只分享病例开局，长时间治疗后也可用短码从头接诊。', '操作按用途折叠，中央脉搏移到检查中的床旁查体。', '心律病例稳定后可直接出院。临时起搏需有适应证，已起搏的患者按生命体征评估。'] },
   { v: '1.59.7', notes: ['第 6 级「急诊首诊」保留自主取证和操作失败，使用常规急诊病例。', '新增第 7 级「专科首诊」，承接原第 6 级的专科与稀有病例及病程强度。旧床位和会诊码仍可继续。'] },

@@ -559,6 +559,21 @@ button.drow:disabled { opacity: .7; cursor: default; }
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
+#detail .case-review-retry {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  color: var(--ink-2);
+}
+#detail .case-review-retry .pill {
+  min-height: 40px;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-on);
+  font-weight: 700;
+}
 #detail.case-review .case-review-section {
   min-width: 0;
   padding: clamp(10px, 2vw, 15px);

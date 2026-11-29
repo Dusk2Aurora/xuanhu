@@ -265,6 +265,20 @@ for (const [pump, other] of [['norepi', 'chlorpromazine'], ['heparin', 'aspirin'
     !restored.log.some(([, line]) => line.includes('输血完成') || line.includes('输注完成')));
 }
 
+for (const [id, total, delivered, display] of [
+  ['prbc', 2, 0.777667, '0.78 / 2 U'],
+  ['c_plt', 1, 0.2, '0.20 / 1 U'],
+  ['nacl', 500, 242.667, '243 / 500 mL'],
+]) {
+  const S = E.create({ id: 'stop-infusion-display', init: { ...CASEGEN.BASE } });
+  E.give(S, id, total);
+  const order = S.pk[0];
+  S.t = order.t + order.infusionMinutes * 60 * delivered / total;
+  ok(id + ' 停用日志按单位显示，实际输注量保留精度', E.stopInfusion(S, order) &&
+    S.log.at(-1)[1].includes('已输 ' + display + '）') &&
+    Math.abs(E.infusionProgress(S, order).deliveredDose - delivered) < 1e-9);
+}
+
 /* 无物质目录时，旧医嘱也会输到停止为止。已结算的旧存档不会重开医嘱。 */
 {
   const catalog = globalThis.SUBSTANCES;

@@ -734,10 +734,26 @@ function infusionAmount(dose, unit) {
   return `${infusionNumber.format(dose)}${unit ? ' ' + escapeHtml(unit) : ''}`;
 }
 
-function bedsideDeliveredAmount(dose, unit) {
-  const scale = unit === 'mL' ? 1 : 10;
-  if (dose > 0 && dose * scale < 1) return `<${1 / scale}`;
-  return String(Math.floor(dose * scale) / scale);
+function bedsideDeliveredAmount(dose, unit, route) {
+  const formatted = E.formattedBloodOrVolume(dose, route, unit);
+  if (formatted != null) return formatted;
+  if (dose > 0 && dose < 0.1) return '<0.1';
+  return String(Math.floor(dose * 10) / 10);
+}
+
+function deliveredInfusionAmount(progress, record) {
+  const amount = E.formattedBloodOrVolume(progress.deliveredDose, record.route, record.unit);
+  return amount == null ? infusionAmount(progress.deliveredDose, record.unit) : amount + ' ' + escapeHtml(record.unit);
+}
+
+// Older saved logs contain only the rendered receipt, not the underlying order.
+function displayInfusionReceipt(message) {
+  if (typeof message !== 'string' || !message.startsWith('停止')) return message;
+  return message.replace(/^(停止(静滴|输血|输注|泵入) .+?（(?:医嘱 #\d+，)?已输 )([\d.e+-]+)( \/ [\d.e+-]+ (mL|U)）)/,
+    (original, prefix, route, delivered, suffix, unit) => {
+      const amount = E.formattedBloodOrVolume(Number(delivered), route, unit);
+      return amount == null ? original : prefix + amount + suffix;
+    });
 }
 
 function infusionDuration(seconds) {
@@ -919,7 +935,7 @@ function renderBedsideInfusions(patient) {
     for (const order of patient.pk || []) {
       const progress = E.infusionProgress(patient, order);
       if (!progress?.running) continue;
-      timed.push({ progress, unit: order.unit });
+      timed.push({ progress, unit: order.unit, route: order.route });
       const name = escapeHtml(order.n || order.id);
       rows.push(`<li class="infusion-row"><div class="infusion-line"><strong class="infusion-name">${name}</strong><span class="infusion-state">${escapeHtml(order.route)}</span></div>
         <progress class="infusion-progress" max="${order.infusionMinutes}" value="0" aria-label="${name}输注进度"></progress>
@@ -941,13 +957,13 @@ function renderBedsideInfusions(patient) {
     list.innerHTML = bedsideInfusionMarkup = markup;
     list.scrollTop = top;
   }
-  timed.forEach(({ progress, unit }, index) => {
+  timed.forEach(({ progress, unit, route }, index) => {
     const row = list.children[index];
     row.querySelector('progress').value = progress.elapsedMinutes;
     const remaining = row.querySelector('[data-bedside-remaining]');
     const seconds = Math.ceil(progress.remainingMinutes * 60 - 1e-8);
     const amount = Number.isFinite(progress.totalDose)
-      ? `已输 ${bedsideDeliveredAmount(progress.deliveredDose, unit)} / ${infusionNumber.format(progress.totalDose)}${unit ? ' ' + unit : ''} · ` : '';
+      ? `已输 ${bedsideDeliveredAmount(progress.deliveredDose, unit, route)} / ${infusionNumber.format(progress.totalDose)}${unit ? ' ' + unit : ''} · ` : '';
     const label = amount + '剩余 ' + infusionDuration(seconds);
     if (remaining.textContent !== label) remaining.textContent = label;
   });
@@ -1090,7 +1106,7 @@ function refreshInfusions(patient) {
     const status = record.pumpAction === 'stop' ? '已停泵' : progress?.stoppedAt != null ? '已停止' :
       progress && !progress.running ? '已完成' : '单次医嘱';
     const amount = record.pumpAction === 'stop' ? `停泵前 ${infusionAmount(record.dose, record.unit)}` : progress && !progress.running
-      ? `已输 ${infusionAmount(progress.deliveredDose, record.unit)} / ${infusionAmount(progress.totalDose, record.unit)}`
+      ? `已输 ${deliveredInfusionAmount(progress, record)} / ${infusionAmount(progress.totalDose, record.unit)}`
       : `${infusionAmount(record.dose, record.unit)} · ${progress ? '无在输记录' : '未记录输注时长'}`;
     return infusionRow(record.n || record.id, status,
       `<p class="infusion-meta">${caseTime(record.eventAt)} · ${escapeHtml(record.route || '输注')} · ${amount}${record.givenNumber ? ` · 医嘱 #${record.givenNumber}` : ''}</p>`);
@@ -1124,7 +1140,7 @@ function refreshInfusions(patient) {
     const progress = progressBars[index], data = record.progress;
     progress.value = data.elapsedMinutes;
     const amount = progress.parentElement.querySelector('[data-infused-amount]');
-    amount.innerHTML = `已输 ${infusionAmount(data.deliveredDose, record.unit)} / ${infusionAmount(data.totalDose, record.unit)}`;
+    amount.innerHTML = `已输 ${deliveredInfusionAmount(data, record)} / ${infusionAmount(data.totalDose, record.unit)}`;
     const remaining = progress.parentElement.querySelector('[data-infusion-remaining]');
     remaining.textContent = data.stoppedAt != null ? `停于 ${caseTime(data.stoppedAt)}` :
       `剩余 ${infusionDuration(Math.ceil(data.remainingMinutes * 60 - 1e-8))}`;
@@ -2859,7 +2875,7 @@ function refreshOperationLog(patient, force = false) {
   const rows = [];
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i];
-    const message = bedsideLogMessage(entry, ed);
+    const message = displayInfusionReceipt(bedsideLogMessage(entry, ed));
     if (!message) continue;
     const time = Number.isFinite(entry[3]) ? caseTime(entry[3]) : /^\d+:\d\d$/.test(entry[0]) ? entry[0] : '时间未记';
     rows.push(`<dt>${escapeHtml(time)}</dt><dd>${escapeHtml(message)}</dd>`);
@@ -2883,7 +2899,7 @@ function openOperationLog(patient) {
 function buildTimeline(st) {
   const events = st.tl || [];
   const vitals = e => `血压 ${e.sys}/${e.dia} · 心率 ${e.hr} · SpO₂ ${e.spo2 == null ? '无信号' : e.spo2 + '%'} · 血钾 ${e.k} · pH ${e.ph}`;
-  if (!st.log?.length) return events.map(e => [E.fmt(e.t), e.label, vitals(e)]);
+  if (!st.log?.length) return events.map(e => [E.fmt(e.t), displayInfusionReceipt(e.label), vitals(e)]);
   const byLabel = new Map();
   for (const e of events) {
     const samples = byLabel.get(e.label) || [];
@@ -2896,7 +2912,7 @@ function buildTimeline(st) {
     const e = samples?.[samples.length - 1];
     const matched = e && (seconds == null || e.t === seconds) ? samples.pop() : null;
     const time = seconds ?? matched?.t;
-    const row = [time == null ? stamp : E.fmt(time), withScoreDeduction(message, deduction)];
+    const row = [time == null ? stamp : E.fmt(time), withScoreDeduction(displayInfusionReceipt(message), deduction)];
     if (matched) row.push(vitals(matched));
     if (reportId) row[3] = reportId;
     return row;
@@ -3264,6 +3280,7 @@ function archiveCase(st, wardCount) {
   const record = {
     recordId: wardRecordId(st),
     会诊码: window.SHARE?.make(st),
+    入院医保: st.admissionInsurance,
     时间: new Date().toLocaleString('zh-CN', { hour12: false }),
     病例名: name,
     患者: st.patient.name,
@@ -3333,7 +3350,25 @@ function caseSettingsRows(settings) {
   ];
 }
 
-function openCaseRecord(r) {
+function archivedCaseRetry(record) {
+  const outcome = record.结局 === '死亡' ? 'death' : record.结局 === '出院判定失败' ? 'failed' : null;
+  if (!outcome || !record.会诊码) return null;
+  const share = window.SHARE;
+  const parsed = share?.parse(record.会诊码);
+  if (!parsed?.ok || parsed.data.o !== outcome) return null;
+  const data = parsed.data;
+  const difficulty = record.设置?.intakeDifficulty ?? data.d;
+  const patient = data.p;
+  if (!Number.isInteger(difficulty) || difficulty < 1 || difficulty > 6 || !patient?.n ||
+      !['男', '女'].includes(patient.x) || ![patient.a, patient.w, patient.h].every(value => Number.isFinite(value) && value > 0)) {
+    return null;
+  }
+  const base = share.rebuild(data, E);
+  if (!base || base.cas.exploration || (record.病例名 && base.cas.name !== record.病例名)) return null;
+  return () => restartAdmission(base.cas, base.patient, difficulty, record.入院医保);
+}
+
+function openCaseRecord(r, retryCase = archivedCaseRetry(r)) {
   const ok = caseSucceeded(r);
   const summary = [['诊断', r.诊断 || r.病例名], ['住院用时', r.耗时 + ' 分钟'], ['诊疗费用', money(r.费用)]];
   if (r.热射病入院阶段) summary.push(['热射病入院阶段', r.热射病入院阶段]);
@@ -3384,13 +3419,14 @@ function openCaseRecord(r) {
   const byId = new Map(reports.map(report => [report.id, report]));
   const renderLog = ([stamp, message, sample, reportId]) => {
     const report = byId.get(reportId);
-    const receipt = report ? reportDetails(report, message) : escapeHtml(message);
+    const receipt = report ? reportDetails(report, message) : escapeHtml(displayInfusionReceipt(message));
     if (report) byId.delete(reportId);
     const oldReceipt = !report && message === '床旁胸片 结果已出' ? '<small>此回执未保存对应的报告正文。</small>' : '';
     return `<li><time>${escapeHtml(stamp)}</time><div>${receipt}${oldReceipt}${sample ? '<small>' + escapeHtml(sample) + '</small>' : ''}</div></li>`;
   };
   const empty = r.日志已清理 ? '存储空间不足，此病历的日志已清理。' : (log ? '本例没有操作记录。' : '旧病历未保存操作日志。');
   body.innerHTML = `
+    ${retryCase ? '<div class="case-review-retry"><button type="button" class="pill">重开本病例</button><span>从接诊时重新开始，沿用当前病房的现实模式设置。</span></div>' : ''}
     <section class="case-review-section case-review-summary"><h5>病例摘要</h5><dl>
       ${summary.map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`).join('')}</dl></section>
     <section class="case-review-section case-review-score"><h5>评分明细</h5><table>
@@ -3410,6 +3446,10 @@ function openCaseRecord(r) {
       (r.接诊病历 || []).map(item => '<p>' + escapeHtml(caseTime(item.获取) + ' · ' + item.来源 + ' · ' + item.内容) + '</p>').join('') + '</details></section>' : ''}`;
   detail.querySelector('.card').appendChild(body);
   appendCaseShare(body, r.会诊码);
+  const retry = body.querySelector('.case-review-retry button');
+  retry?.addEventListener('click', () => {
+    if (retry.isConnected && detail.classList.contains('on')) retryCase();
+  });
 }
 
 function appendCaseShare(container, code) {
@@ -3427,7 +3467,10 @@ function appendCaseShare(container, code) {
 
 function showCaseReview(st, { record }) {
   if (window.SOUND) { if (st.discharged) SOUND.success(); else SOUND.fail(); }
-  openCaseRecord(record);
+  const failed = st.death || st.dischargeOutcome?.status === 'failed';
+  const difficulty = st.intake?.difficulty ?? st.diff ?? caseDiff;
+  const insurance = st.admissionInsurance === undefined ? st.ins : st.admissionInsurance;
+  openCaseRecord(record, failed ? () => restartAdmission(st.cas, st.patient, difficulty, insurance) : null);
   if (record.新成就?.length) setTimeout(() => toast('🏆 解锁成就：' + escapeHtml(record.新成就.join('、'))), 500);
 }
 /* === HANDBOOK PATCH: 手册入口与首次体征提示 === */
@@ -3689,7 +3732,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.59.3';
+const APP_VERSION = '1.59.4';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -4068,8 +4111,9 @@ function openConsult() {
       if (patient !== S || !list.contains(take) || !$('#sheet').classList.contains('on')) return;
       const ns = window.SHARE.rebuild(d, E);
       if (!ns) { toast('无法重建该病例', true); return; }
-      installCase(ensurePresentation(ns), true, d.d ?? 1);
-      toast('已接手该会诊病例' + (p.n ? '：' + escapeHtml(p.n) : ''));
+      if (installCase(ensurePresentation(ns), true, d.d ?? 1)) {
+        toast('已接手该会诊病例' + (p.n ? '：' + escapeHtml(p.n) : ''));
+      }
     });
   });
 }
@@ -4330,6 +4374,7 @@ function diffFromLevel() {
 }
 function prepareCase(st, intakeDifficulty = caseDiff) {
   syncPatientInsurance(st);
+  st.admissionInsurance = st.ins ? { ...st.ins } : null;
   const rules = enabledRules(st);
   st.admissionSettings = { level, realism: rules.length > 0, rules };
   st.usedRealismRules = [...rules];
@@ -4465,36 +4510,41 @@ function showAdmissionIntro(st) {
 }
 
 function startCase(spec, replace, intakeDifficulty = caseDiff, insurance) {
-  if (!replace && beds.length >= MAX_BEDS) {
-    closeSheet();
-    toast(`床位已满（最多 ${MAX_BEDS} 张），先处理或结束一个病例`, true);
-    return;
-  }
   const st = ensurePresentation(E.create(spec));
   if (insurance && !st.cas.exploration) st.ins = { ...insurance };
-  installCase(st, replace, intakeDifficulty);
-  showAdmissionIntro(st);
+  if (installCase(st, replace, intakeDifficulty)) showAdmissionIntro(st);
+}
+
+function restartAdmission(cas, patient, difficulty, insurance) {
+  const st = ensurePresentation(E.create(cas, patient));
+  if (insurance) st.ins = { ...insurance };
+  if (installCase(st, false, difficulty)) showAdmissionIntro(st);
 }
 
 function installCase(st, replace, intakeDifficulty) {
-  if (!hasCurrentWard()) return;
+  const replacing = replace && isCurrentPatient(S);
+  if (!replacing && beds.length >= MAX_BEDS) {
+    closeSheet();
+    toast(`床位已满（最多 ${MAX_BEDS} 张），先处理或结束一个病例`, true);
+    return false;
+  }
+  if (!hasCurrentWard()) return false;
   prepareCase(st, intakeDifficulty);
-  if (replace && isCurrentPatient(S)) {
+  const index = replacing ? activeIdx : beds.length;
+  if (replacing) {
     window.SOUND?.stopMonitorAlarm(S);
     try {
       if (!isEDIntake(S) && window.DIAGNOSIS && window.HANDBOOK) {
         recordDiagnosis(S, window.DIAGNOSIS.classify(S), '#unfinished');
       }
     } catch (e) { console.warn('[handbook] 未结记录失败：', e); }
-    beds[activeIdx] = { S: st };
-  } else {
-    beds.push({ S: st });
-    activeIdx = beds.length - 1;
   }
-  focusBed(activeIdx);
+  beds[index] = { S: st };
+  focusBed(index);
   hideLobby();
   syncLevel();
-  saveGame();
+  writeWard(beds, activeIdx, newStorageRevision());
+  return true;
 }
 
 function confirmRestart() {
@@ -4745,6 +4795,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.59.4', notes: ['失败结算后可重开同一病例。输注记录中，血制品已输量显示两位小数，液体按整毫升显示。'] },
   { v: '1.59.3', notes: ['床旁心电图和十二导联报告新增低钾、心包积液压塞和地高辛负荷相关表现，可随治疗复查变化。'] },
   { v: '1.59.2', notes: ['网页版按发布版本加载游戏脚本，修复更新后仍显示旧版的问题。'] },
   { v: '1.59.1', notes: ['精简六级难度说明，首页入口统一为「难度设置」。'] },

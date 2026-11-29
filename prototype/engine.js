@@ -1563,6 +1563,14 @@ function infusionDetails(dose, unit, minutes) {
   return `总量 ${dose} ${unit}，输注 ${minutes} 分钟`;
 }
 
+// U can also mean insulin or heparin. Only transfusion routes use blood-unit precision.
+function formattedBloodOrVolume(dose, route, unit) {
+  if (!Number.isFinite(dose)) return null;
+  if (unit === 'mL') return String(Math.round(dose));
+  if (unit === 'U' && (route === '输血' || route === '输注')) return dose.toFixed(2);
+  return null;
+}
+
 function infusionProgress(S, order) {
   const minutes = order?.infusionMinutes;
   if (!(minutes > 0)) return null;
@@ -1588,7 +1596,7 @@ function stopInfusion(S, order) {
   }
   order.stoppedAt = S.t;
   if (given) given.stoppedAt = S.t;
-  const amount = Number(progress.deliveredDose.toPrecision(6));
+  const amount = formattedBloodOrVolume(progress.deliveredDose, order.route, order.unit) ?? Number(progress.deliveredDose.toPrecision(6));
   const sequence = given ? `医嘱 #${S.given.indexOf(given) + 1}，` : '';
   const label = `停止${order.route} ${order.n}（${sequence}已输 ${amount} / ${progress.totalDose} ${order.unit}）`;
   S.log.push([fmt(S.t), label, 'good', S.t, null, true]);
@@ -4177,7 +4185,7 @@ const API = {
               EXAMS, EXAM_GROUPS, TEST_GROUPS, examine, reports, getReport, knownResults, craniotomyAssessment,
               auscultate, orderTest, pollTests, testValue, chestXrayReports, restoreChestXrayReports,
               computeMap, fmt, endCase, setBleedingRate, restoreBleeding, caseDifficulty, allowsRiskyActions, procedureRisk, procedureRetryBlock, resolveProcedure,
-              benzodiazepineExposure, restoreBenzodiazepines, temperatureStatus, surfaceTemperatureBlocker, restoreTemperature, infusionDetails, infusionProgress, drugActivity, infusedDrugActivity: drugActivity,
+              benzodiazepineExposure, restoreBenzodiazepines, temperatureStatus, surfaceTemperatureBlocker, restoreTemperature, infusionDetails, infusionProgress, formattedBloodOrVolume, drugActivity, infusedDrugActivity: drugActivity,
               stopInfusion, insulinActivity, triggerVf,
                pumpRate, pumpOrder, pumpEffect, pumpDelivery, pausePump, stopPump, finishPumps, drugPrice, restoreDrugCost,
                coagulation, heparinActivity, activeCirculationSupport,

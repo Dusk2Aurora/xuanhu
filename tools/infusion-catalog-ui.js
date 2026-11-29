@@ -95,6 +95,7 @@ async function main() {
             const amounts = row.querySelector('.infusion-meta').textContent;
             expect(/已输 .+剩余 /.test(amounts), '床旁缺少已输量或剩余时间');
             if (unit === 'mL') expect(/^已输 <?\d+ \/ /.test(amounts), '床旁体积应显示整毫升');
+            else if (unit === 'U' && ['输血', '输注'].includes(route)) expect(/^已输 \d+\.\d{2} \/ /.test(amounts), '血制品已输量应显示两位小数');
             else expect(/^已输 <?\d+(?:\.\d)? \/ /.test(amounts), '床旁已输药量最多显示一位小数');
           }
 

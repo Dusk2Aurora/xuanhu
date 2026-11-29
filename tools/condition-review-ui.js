@@ -540,10 +540,22 @@ async function testEmergencyAlerts(browser) {
 
         await page.locator('#bedBar').click();
         const bed = page.locator('#sheet.on').getByRole('button', { name: /床位 2/ });
-        assert.match(await bed.innerText(), /危急 · (复查末梢灌注与血压|低血压 · 收缩压)/);
+        assert.match(await bed.innerText(), /危急/);
+        assert.doesNotMatch(await bed.innerText(), /复查|复测/);
         assert.ok(!(await bed.innerText()).includes('请立即'));
         await bed.click();
-        assert.match(await page.locator('#bedEmergency').innerText(), /危急 · (复查末梢灌注与血压|低血压 · 收缩压)/);
+        assert.equal(await page.locator('#bedEmergency').isVisible(), false);
+        assert.doesNotMatch(await page.locator('#states').innerText(), /复查|复测|生命体征平稳/);
+        await page.evaluate(() => {
+          const { E, S } = window.__LIFE_GAME;
+          const snapshot = E.snapshot;
+          E.snapshot = patient => {
+            const s = snapshot(patient);
+            return patient === S ? { ...s, sys: 78, map: 54 } : s;
+          };
+          window.advanceSimulation(420);
+        });
+        assert.equal(await page.locator('#bedEmergency').innerText(), '危急 · 低血压 · 收缩压 78 mmHg');
         await page.evaluate(() => {
           const patient = window.__LIFE_GAME.S;
           patient.diff = 7;
@@ -551,7 +563,8 @@ async function testEmergencyAlerts(browser) {
           window.emergencyFixture = { id: 'hypogly', phase: 'warning', since: 31, reason: '持续严重低血糖', message: '持续严重低血糖' };
           window.advanceSimulation(420);
         });
-        assert.equal(await page.locator('#bedEmergency').innerText(), '复测床旁血糖');
+        assert.equal(await page.locator('#bedEmergency').isVisible(), false);
+        assert.doesNotMatch(await page.locator('#states').innerText(), /复测|低血糖/);
         assert.match((await state(page)).toast, /复测床旁血糖/);
         await page.evaluate(() => {
           window.emergencyFixture = null;

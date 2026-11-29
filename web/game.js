@@ -495,7 +495,7 @@ function renderStates() {
   if (env.sleep) out.push('睡眠');
   if (env.cooling) out.push('物理降温中');
   if (env.warming) out.push('被动保暖中');
-  if (!out.length && !bedEmergencyMessage(S)) out.push(ed ? '床旁监护中' : '生命体征平稳');
+  if (!out.length && !bedEmergencyLabel(S)) out.push(ed || S.criticalCondition ? '床旁监护中' : '生命体征平稳');
   const states = $('#states'), labels = JSON.stringify([out, bedsideSigns]);
   if (states.dataset.labels === labels) return;
   states.dataset.labels = labels;
@@ -2684,7 +2684,7 @@ function monitorReportRows(monitor) {
 }
 
 /* ---------------- 时钟 / 主循环 ---------------- */
-// 首诊床位只显示监护可见的异常或下一项床旁复评，保留未检查病因。
+// 首诊的复评建议仅用于告警消息。
 function emergencyReassessment(patient, id) {
   const vitals = E.snapshot(patient);
   switch (id) {
@@ -2712,13 +2712,22 @@ function bedEmergencyLabel(patient) {
   if (E.isArrest(patient)) {
     if (patient.rhythm === 'vf') return '室颤';
     if (patient.rhythm === 'asystole') return '心静止';
-    if (patient.rhythm === 'pea') return '有组织电活动 · 查中央脉搏';
+    if (patient.rhythm === 'pea') return '有组织电活动 · 无反应';
     return '室速伴循环恶化';
   }
   const condition = patient.criticalCondition;
   if (!condition) return '';
   if (!isEDIntake(patient) && condition.reason) return condition.reason.split('（')[0];
-  return (condition.phase === 'critical' ? '危急 · ' : '') + emergencyReassessment(patient, condition.id);
+  const s = E.snapshot(patient);
+  let finding = '';
+  if (condition.id === 'shock' || condition.id === 'dysoxia') {
+    if (s.sys < 90) finding = '低血压 · 收缩压 ' + s.sys + ' mmHg';
+    else if (s.map < 65) finding = '平均动脉压偏低 · MAP ' + s.map + ' mmHg';
+  } else if (condition.id === 'hypox') {
+    if (s.spo2 == null) finding = '脉氧无信号';
+    else if (s.spo2 < 92) finding = '低氧 · SpO₂ ' + s.spo2 + '%';
+  }
+  return finding && (condition.phase === 'critical' ? '危急 · ' : '') + finding;
 }
 
 function bedEmergencyMessage(patient) {
@@ -3555,7 +3564,7 @@ function renderBedBar() {
     const crit = emergency || b.crit ? '#c0392b' : (cur ? '#cf7b86' : '#d8d0ca');
     html += '<span style="display:inline-block;min-width:18px;height:18px;line-height:18px;text-align:center;' +
       'border-radius:9px;font-size:11px;color:#fff;background:' + crit + '"' +
-      (emergency ? ` title="${escapeHtml(emergency)}">⚠ ` : '>') + (i + 1) + '</span>';
+      (emergency ? ` title="${escapeHtml(bedEmergencyLabel(b.S) || '床位告警')}">⚠ ` : '>') + (i + 1) + '</span>';
   }
   html += '<span style="opacity:.55">' + beds.length + '/' + MAX_BEDS + '</span>';
   el.innerHTML = html;
@@ -3564,6 +3573,7 @@ function renderBedBar() {
 function bedSeverity(patient) {
   const emergency = bedEmergencyLabel(patient);
   if (emergency) return ' · ' + emergency;
+  if (patient?.running && patient.criticalCondition) return patient.criticalCondition.phase === 'critical' ? ' · 危急' : ' · 预警';
   if (patient?.cas.exploration) return ' · 无病探索';
   if (!patient?.running) return '';
   if (isEDIntake(patient)) return edAttentionReason(patient) ? ' · 监护告警' : '';

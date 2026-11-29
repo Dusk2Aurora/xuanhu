@@ -274,6 +274,8 @@ async function main() {
       return E.finalScore(S);
     });
     await page.locator('#btnOps').click();
+    assert.equal(await page.locator('#sheet.on details[data-action-group][open]').count(), 0);
+    await page.locator('#sheet.on [data-action-group="resuscitation"] > summary').click();
     await choose('电除颤');
     assert.match(await page.locator('#toast').innerText(), /扣 5 分/);
     assert.deepEqual(await page.evaluate(() => {

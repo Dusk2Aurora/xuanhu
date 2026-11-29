@@ -207,7 +207,7 @@ async function testGlucoseReview(browser) {
     await page.locator('#glucoseWait').click();
     const refused = await state(page);
     assert.equal(refused.speedLabel, '32×');
-    assert.match(refused.toast, /床位 2：室颤.*请先处理/);
+    assert.match(refused.toast, /床位 2：心室颤动.*请先处理/);
     assert.deepEqual(refused.reviewLogs, [[], []]);
   });
 
@@ -359,7 +359,7 @@ async function testConditionReview(browser) {
     await page.locator('#conditionWait').click();
     const refused = await state(page);
     assert.equal(refused.speedLabel, '32×');
-    assert.match(refused.toast, /床位\s*2.*室颤.*请先处理/);
+    assert.match(refused.toast, /床位\s*2.*心室颤动.*请先处理/);
     assert.deepEqual(refused.reviewLogs, [[], []]);
   });
 
@@ -405,13 +405,75 @@ async function testConditionReview(browser) {
   });
 }
 
+async function testEmergencyAlerts(browser) {
+  const warning = '病情恶化预警：组织氧输送不足，请尽快复评';
+  const critical = '病情危急：组织氧输送不足，请立即评估与处置';
+  for (const mode of ['speed', 'ward', 'steady']) {
+    await withWard(browser, async page => {
+      if (mode === 'speed') await page.locator('#ff').click();
+      if (mode === 'ward') await startWaiting(page);
+      if (mode === 'steady') {
+        await page.evaluate(() => window.__LIFE_GAME.S.tags.push('hhs'));
+        await page.locator('#btnMenu').click();
+        await page.locator('#sheet.on').getByText('稳定期留观快进', { exact: true }).click();
+        assert.equal((await state(page)).speedLabel, '结束留观');
+      }
+      await page.evaluate(message => {
+        const { beds, E } = window.__LIFE_GAME;
+        const patient = beds[1].S;
+        const tick = E.tick;
+        window.emergencyFixture = { id: 'dysoxia', phase: 'warning', since: 0.2, message };
+        E.tick = (bed, seconds) => {
+          tick(bed, seconds);
+          if (bed === patient) bed.criticalCondition = window.emergencyFixture;
+        };
+        window.advanceSimulation(420);
+      }, warning);
+
+      const stopped = await state(page);
+      assert.deepEqual(stopped.clocks, [0.2, 0.2]);
+      assert.equal(stopped.selectedSpeed, '1');
+      assert.equal(stopped.pauseLabel, '暂停');
+      assert.equal(stopped.speedLabel, '32×');
+      assert.ok(stopped.toast.includes('床位 2：' + warning));
+      await assertClockAdvance(page, stopped, 0.4);
+
+      if (mode === 'speed') {
+        await page.locator('#ff').click();
+        const continued = await assertClockAdvance(page, await state(page), 13.4);
+        assert.equal(continued.selectedSpeed, '32');
+        await page.evaluate(message => {
+          window.emergencyFixture = { ...window.emergencyFixture, phase: 'critical', message };
+          window.advanceSimulation(420);
+        }, critical);
+        const upgraded = await state(page);
+        assert.ok(Math.abs(upgraded.clocks[1] - continued.clocks[1] - 0.2) < 0.00001);
+        assert.equal(upgraded.selectedSpeed, '1');
+        assert.ok(upgraded.toast.includes('床位 2：' + critical));
+
+        await page.locator('#bedBar').click();
+        const bed = page.locator('#sheet.on').getByRole('button', { name: /床位 2/ });
+        assert.ok((await bed.innerText()).includes(critical));
+        await bed.click();
+        assert.equal(await page.locator('#bedEmergency').innerText(), critical);
+        await page.evaluate(() => {
+          window.emergencyFixture = null;
+          window.advanceSimulation(420);
+        });
+        assert.equal(await page.locator('#bedEmergency').isVisible(), false);
+      }
+    }, { glucose: mode === 'steady' ? 16 : 5.3 });
+  }
+}
+
 async function main() {
   const browser = await launchBrowser();
   try {
     await testPause(browser);
     await testGlucoseReview(browser);
     await testConditionReview(browser);
-    console.log('pause, glucose and condition review UI passed');
+    await testEmergencyAlerts(browser);
+    console.log('pause, glucose, condition review and emergency alert UI passed');
   } finally {
     await browser.close();
   }

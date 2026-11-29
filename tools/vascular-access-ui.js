@@ -124,6 +124,7 @@ async function main() {
     assert.equal(await progress.evaluate(node => node.value), elapsed);
     await choose('返回');
     assert.match(await title.innerText(), /^操作/);
+    await page.locator('#sheet.on [data-action-group="resuscitation"] > summary').click();
     await choose('胸外按压');
     assert.ok((await state()).log.some(entry => /按压/.test(entry[1])));
     await closeSheet();

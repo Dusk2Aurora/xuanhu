@@ -494,7 +494,7 @@ function renderStates() {
   if (env.sleep) out.push('睡眠');
   if (env.cooling) out.push('物理降温中');
   if (env.warming) out.push('被动保暖中');
-  if (!out.length) out.push(ed ? '床旁监护中' : '生命体征平稳');
+  if (!out.length && !bedEmergencyMessage(S)) out.push(ed ? '床旁监护中' : '生命体征平稳');
   const states = $('#states'), labels = out.join('|');
   if (states.dataset.labels === labels) return;
   states.dataset.labels = labels;
@@ -1817,7 +1817,7 @@ const expandedActionGroups = new WeakMap();
 
 function openActionSheet(patient) {
   if (!isCurrentPatient(patient)) return;
-  if (!expandedActionGroups.has(patient)) expandedActionGroups.set(patient, new Set(['resuscitation']));
+  if (!expandedActionGroups.has(patient)) expandedActionGroups.set(patient, new Set());
   openSheet('操作', patient.patient.name + ' · 急救与介入', actionRows(patient), patient, expandedActionGroups.get(patient));
   Object.assign($('#sheetTitle').dataset, { view: 'operations', tpeActive: String(!!patient.advancedCare?.tpe?.active) });
 }
@@ -2590,6 +2590,43 @@ function monitorReportRows(monitor) {
 }
 
 /* ---------------- 时钟 / 主循环 ---------------- */
+function bedEmergencyMessage(patient) {
+  if (!patient?.running) return '';
+  if (E.isArrest(patient)) {
+    if (patient.rhythm === 'vf') return '室颤！立即除颤';
+    if (patient.rhythm === 'asystole') return '心静止，请立即复苏';
+    if (patient.rhythm === 'pea') return '有组织心电活动伴循环恶化，请立即检查中央脉搏';
+    return '室速伴循环恶化，请在「检查 → 床旁查体」立即检查中央脉搏';
+  }
+  const condition = patient.criticalCondition;
+  if (!condition) return '';
+  if (!isEDIntake(patient)) return condition.message;
+  return condition.phase === 'critical'
+    ? '病情危急，请立即床旁评估与处置'
+    : '病情持续恶化，请尽快床旁复评';
+}
+
+function collectEmergencyAlerts() {
+  const alerts = [];
+  for (const [index, { S: patient }] of beds.entries()) {
+    if (!patient.running) continue;
+    if (E.isArrest(patient)) {
+      if (patient._arrestAlerted) continue;
+      patient._arrestAlerted = true;
+    } else {
+      if (patient._arrestAlerted) delete patient._arrestAlerted;
+      const condition = patient.criticalCondition;
+      if (!condition) continue;
+      const shown = patient._conditionAlerts ??= {};
+      const phase = `${condition.id}:${condition.phase}`;
+      if (shown[phase] === condition.since) continue;
+      shown[phase] = condition.since;
+    }
+    alerts.push({ patient, message: `床位 ${index + 1}：${bedEmergencyMessage(patient)}`, urgent: true });
+  }
+  return alerts;
+}
+
 function loop(ts) {
   if (!lastTs) lastTs = ts;
   const dt = Math.min(0.5, (ts - lastTs) / 1000);
@@ -2599,13 +2636,14 @@ function loop(ts) {
     const billedBeds = beds.filter(b => b.S.running && insuranceApplies(b.S)).map(({ S: patient }) => ({
       patient, from: patient.t, hourlyRate: isSevere(patient) ? 80 : 25,
     }));
-    let observationEnd = observationStopReason();
-    const adv = observationEnd ? 0 : !observation
+    let emergencyAlerts = collectEmergencyAlerts();
+    let observationEnd = observation && (emergencyAlerts[0] ?? observationStopReason());
+    const adv = emergencyAlerts.length || observationEnd ? 0 : !observation
       ? dt * speed
       : Math.min(dt * 1200, 20);
     acc += adv;
     let accessFinished = false;
-    while (acc >= 0.2 && !observationEnd) {
+    while (acc >= 0.2 && !observationEnd && !emergencyAlerts.length) {
       for (const { S: patient } of beds) {
         if (!patient.running) continue;
         const attempt = patient.vascularAccess?.attempt;
@@ -2621,7 +2659,8 @@ function loop(ts) {
         if (window.CASEGEN) CASEGEN.step(patient, 0.2, E);   // 病理模块的病程推进
       }
       acc -= 0.2;
-      if (observation) observationEnd = observationStopReason();
+      emergencyAlerts = collectEmergencyAlerts();
+      if (observation) observationEnd = emergencyAlerts[0] ?? observationStopReason();
     }
     if (accessFinished) saveGame();
     for (const { patient, from, hourlyRate } of billedBeds) {
@@ -2644,15 +2683,20 @@ function loop(ts) {
       } else {
         stopObservation();
         saveGame();
-        toast(observationEnd?.message ?? '已达到出院标准，留观快进已结束', observationEnd?.urgent);
+        if (!emergencyAlerts.length) toast(observationEnd?.message ?? '已达到出院标准，留观快进已结束', observationEnd?.urgent);
       }
+    }
+    if (emergencyAlerts.length) {
+      acc = 0;
+      if (speed !== 1) resetSpeed();
+      if (!observationEnd) saveGame();
     }
     settleBeds();
     if (!beds.length) {
       if (reviewMessage) toast(reviewMessage, observationEnd?.urgent);
       ecg.pause(); silenceMonitor(); requestAnimationFrame(loop); return;
     }
-    const warnings = new Set();
+    const warnings = new Set(emergencyAlerts.map(alert => alert.patient));
     hudAcc += dt;
     if (hudAcc >= 0.25) { hudAcc = 0; renderHUD(); }
     saveAcc += dt;
@@ -2666,12 +2710,11 @@ function loop(ts) {
       const st = b.S;
       const crit = E.isArrest(st) ? st.rhythm :
         (st.spo2 < 80 || (!isEDIntake(st) && st.k > 7) || E.bp(st).sys < 70 ? 'vitals' : null);
-      if (crit && crit !== b.crit) {
+      if (crit === 'vitals' && crit !== b.crit && !bedEmergencyMessage(st)) {
         if (st !== S) {
-          const reason = crit === 'vitals' ? '生命体征' : LIFE_ECG.rhythmLabel(st);
-          toast('⚠ 床位 ' + (beds.indexOf(b) + 1) + ' 危急：' + reason, true);
+          toast('⚠ 床位 ' + (beds.indexOf(b) + 1) + ' 危急：生命体征', true);
         }
-        if (crit === 'vitals') warnings.add(st);
+        warnings.add(st);
       }
       b.crit = crit;
     }
@@ -2681,7 +2724,7 @@ function loop(ts) {
       const nowSevere = isEDIntake(S) ? !!edAttentionReason(S) : isSevere(S);
       if (nowSevere && !S._wasSevere) {
         /* 只在"由轻转重"那一刻弹；开局即重症不弹（_ready 之前也不弹） */
-        if (S._ready && !severePopup && !lobbyIsActive()) { showSeverePopup(); warnings.add(S); }
+        if (S._ready && !bedEmergencyMessage(S) && !severePopup && !lobbyIsActive()) { showSeverePopup(); warnings.add(S); }
         S._wasSevere = 1;
       } else if (!nowSevere) {
         S._wasSevere = 0;
@@ -2695,9 +2738,11 @@ function loop(ts) {
       if (canvas) ecg.draw(canvas);
     }
     pumpSound(ts, warnings, rPeak, inLobby);
-    if (reviewMessage) {
+    if (reviewMessage || emergencyAlerts.length) {
       renderHUD();
-      toast(reviewMessage, observationEnd?.urgent);
+      const messages = emergencyAlerts.map(alert => alert.message);
+      if (reviewMessage) messages.splice(0, 1, reviewMessage);
+      toast(messages.map(escapeHtml).join('<br>'), observationEnd?.urgent || emergencyAlerts.length > 0);
     }
   }
   requestAnimationFrame(loop);
@@ -2767,6 +2812,7 @@ function renderHUD() {
   renderBedBar();
   $('#clock').textContent = E.fmt(S.t);
   renderVitals();
+  renderBedEmergency();
   renderStates();
   syncEnvSheet();
   if ($('#sheet').classList.contains('on')) {
@@ -2807,19 +2853,22 @@ function renderHUD() {
   }
   syncBedSeverity();
   if (selected) renderOrganPanel();
-  checkCrucial();
 }
 
-let lastCrit = '';
-function checkCrucial() {
-  const s = E.snapshot(S);
-  const key = isEDIntake(S) ? s.rhythm : `${s.rhythm}|${s.k > 7.2}|${s.sys < 70}`;
-  if (key !== lastCrit) {
-    lastCrit = key;
-    if (s.rhythm === 'vf') { resetSpeed(); toast('室颤！立即除颤', true); }
-    else if (s.rhythm === 'asystole') { resetSpeed(); toast('心静止', true); }
-    else if (s.rhythm === 'pulseless_vt') { resetSpeed(); toast('室速伴循环恶化，请在「检查 → 床旁查体」立即检查中央脉搏', true); }
+function renderBedEmergency() {
+  const message = bedEmergencyMessage(S);
+  let alert = $('#bedEmergency');
+  if (!alert) {
+    if (!message) return;
+    alert = document.createElement('p');
+    alert.id = 'bedEmergency';
+    alert.className = 'spill';
+    alert.style.margin = '0 0 6px';
+    alert.style.cursor = 'default';
+    $('#states').before(alert);
   }
+  alert.style.display = message ? '' : 'none';
+  if (alert.textContent !== message) alert.textContent = message;
 }
 function resetSpeed() {
   if (observation) acc = 0;
@@ -3121,7 +3170,6 @@ function focusBed(i) {
   setConditionReviewResult();
   activeIdx = i;
   S = beds[i].S;
-  lastCrit = '';
   organBuiltFor = null;
   closePatientOverlays();
   drawBody();
@@ -3190,6 +3238,7 @@ function settleBeds() {
         const st = review.st;
         openDetail('本床探索结束', st.patient.name,
           [['模拟时间', caseTime(st.t)], ['结束情况', escapeHtml(st.death?.reason || '主动结束')],
+           ...(st.death?.underlyingCause ? [['基础病因', escapeHtml(st.death.underlyingCause)]] : []),
            ['处置参考费用', money(costSummary(st).total)],
            ['操作记录', buildTimeline(st).map(([time, message]) => escapeHtml(time + ' · ' + message)).join('<br>') || '无操作记录']], '');
       } else showCaseReview(review.st, review);
@@ -3333,24 +3382,28 @@ function renderBedBar() {
   if ((maskOn && maskOn.classList.contains('on')) || (detailOn && detailOn.classList.contains('on'))) {
     el.style.opacity = '0'; el.style.pointerEvents = 'none'; return;
   }
-  /* 淡出：只在切换床位后的几秒内显示 */
+  /* 其他床遇到紧急状况时保留床位入口。 */
   el.style.display = 'flex';
-  const show = Date.now() < bedBarHideAt;
+  const show = Date.now() < bedBarHideAt || beds.some(({ S: patient }) => patient !== S && bedEmergencyMessage(patient));
   el.style.opacity = show ? '1' : '0';
   el.style.pointerEvents = show ? 'auto' : 'none';
   let html = '<span style="font-weight:600">床位 </span>';
   for (let i = 0; i < beds.length; i++) {
     const b = beds[i];
     const cur = b.S === S;
-    const crit = b.crit ? '#c0392b' : (cur ? '#cf7b86' : '#d8d0ca');
+    const emergency = bedEmergencyMessage(b.S);
+    const crit = emergency || b.crit ? '#c0392b' : (cur ? '#cf7b86' : '#d8d0ca');
     html += '<span style="display:inline-block;min-width:18px;height:18px;line-height:18px;text-align:center;' +
-      'border-radius:9px;font-size:11px;color:#fff;background:' + crit + '">' + (i + 1) + '</span>';
+      'border-radius:9px;font-size:11px;color:#fff;background:' + crit + '"' +
+      (emergency ? ` title="${escapeHtml(emergency)}">⚠ ` : '>') + (i + 1) + '</span>';
   }
   html += '<span style="opacity:.55">' + beds.length + '/' + MAX_BEDS + '</span>';
   el.innerHTML = html;
 }
 
 function bedSeverity(patient) {
+  const emergency = bedEmergencyMessage(patient);
+  if (emergency) return ' · ' + emergency;
   if (patient?.cas.exploration) return ' · 无病探索';
   if (!patient?.running) return '';
   if (isEDIntake(patient)) return edAttentionReason(patient) ? ' · 监护告警' : '';
@@ -3370,7 +3423,7 @@ function openBeds() {
     const tag = st.running ? `${Math.round(st.t / 60)} min` : caseOutcomeLabel(st);
     return {
       n: `床位 ${i + 1}`,
-      tag: `${b.S === S ? '当前 · ' : ''}${tag}<span data-bed-severity="${i}">${bedSeverity(st)}</span>`,
+      tag: `${b.S === S ? '当前 · ' : ''}${tag}<span data-bed-severity="${i}">${escapeHtml(bedSeverity(st))}</span>`,
       amt: b.S === S ? '—' : '切换',
       run: () => switchBed(st),
     };
@@ -3497,6 +3550,7 @@ function archiveCase(st, wardCount) {
   if (st.death) {
     const s = E.snapshot(st);
     record.死因 = st.death.reason;
+    if (st.death.underlyingCause) record.基础病因 = st.death.underlyingCause;
     record.终末血钾 = s.k;
     record.终末pH = s.ph;
   }
@@ -3572,7 +3626,8 @@ function openCaseRecord(r, retryCase = archivedCaseRetry(r)) {
     summary.push(['医保支付', money(ins.支付)], ['家庭自付', money(ins.自付)]);
     if (ins.家庭承受力 != null) summary.push(['家庭承受力', money(ins.家庭承受力)]);
   }
-  if (r.死因) summary.push(['死因', r.死因]);
+  if (r.死因) summary.push([r.基础病因 ? '直接死因' : '死因', r.死因]);
+  if (r.基础病因) summary.push(['基础病因', r.基础病因]);
   if (r.终末血钾 != null) summary.push(['终末血钾', r.终末血钾 + ' mmol/L'], ['终末 pH', r.终末pH]);
   summary.push(...caseSettingsRows(r.设置));
   for (const note of r.病史复盘 || []) summary.push(['病史复盘', note]);
@@ -3921,7 +3976,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.59.8';
+const APP_VERSION = '1.60.0';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -4390,6 +4445,7 @@ function checkSigns() {
   if (!fresh.length || !hasCurrentSaveEpoch()) return;
   try { window.SIGNS.markSeen(fresh); } catch (e) {}
   const critical = fresh.some(x => x.level === 'critical');
+  if (critical && bedEmergencyMessage(S)) return false;
   const names = fresh.slice(0, 3).map(x => x.name).join('、')
     + (fresh.length > 3 ? ` 等 ${fresh.length} 项` : '');
   const brief = fresh[0].brief
@@ -4948,6 +5004,7 @@ function renderAll() {
   renderPatient();
   mountBedBar();
   renderBedBar();
+  renderBedEmergency();
   if (!S) {
     for (const id of ['#vitals', '#states', '#anat', '#opTitle', '#opan']) $(id).replaceChildren();
     delete $('#states').dataset.labels;
@@ -4965,6 +5022,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.60.0', notes: ['严重低灌注、缺氧及中枢衰竭持续时会发出预警，快进恢复到 1×，为抢救留出时间。死亡结算分别记录直接机制与可追溯的基础病因。', '各床首次打开操作菜单时所有分类收起，手动展开后保留选择。', '修复术语表连续输入时搜索框失去焦点的问题。'] },
   { v: '1.59.8', notes: ['会诊码只分享病例开局，长时间治疗后也可用短码从头接诊。', '操作按用途折叠，中央脉搏移到检查中的床旁查体。', '心律病例稳定后可直接出院。临时起搏需有适应证，已起搏的患者按生命体征评估。'] },
   { v: '1.59.7', notes: ['第 6 级「急诊首诊」保留自主取证和操作失败，使用常规急诊病例。', '新增第 7 级「专科首诊」，承接原第 6 级的专科与稀有病例及病程强度。旧床位和会诊码仍可继续。'] },
   { v: '1.59.6', notes: ['高级设备新增治疗性血浆置换，重症肝衰可经中心静脉通路启动，按疗程收费。', '修正肝衰先改善后突然恶化的病程。乳果糖缓解脑病，供体凝血因子的暂时作用会标在报告上。', '普通血透按碱缺口补碱，避免连续透析时碳酸氢根持续升高。'] },
@@ -5245,7 +5303,7 @@ function showLobby() {
   list.innerHTML = beds.map(({ S: patient }, i) => `
     <button type="button" class="bed" data-bed="${i}" aria-current="${patient === S}">
       <span class="no">${i + 1}</span>
-      <span class="nm">${escapeHtml(patient.patient.name)}<span class="meta">${Math.floor(patient.t / 60)} 分钟<span data-bed-severity="${i}">${bedSeverity(patient)}</span></span></span>
+      <span class="nm">${escapeHtml(patient.patient.name)}<span class="meta">${Math.floor(patient.t / 60)} 分钟<span data-bed-severity="${i}">${escapeHtml(bedSeverity(patient))}</span></span></span>
       <span class="go">继续 →</span>
     </button>`).join('') + `
     <button type="button" class="bed empty" data-new="${full ? 0 : 1}" ${full ? 'disabled' : ''}>

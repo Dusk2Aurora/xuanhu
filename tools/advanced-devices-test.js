@@ -409,8 +409,13 @@ function roundTrip(S) {
   assert.ok(E.coagulation(S) > S.coag);
   assert.equal(S.death, null);
   E.tick(S, 2);
-  assert.match(S.death?.reason, /暴发性肝衰竭/);
-  assert.equal(E.advancedDevice(S, 'tpe').active, false);
+  assert.equal(S.criticalCondition?.id, 'liver');
+  assert.equal(S.criticalCondition?.phase, 'warning');
+  assert.equal(S.criticalCondition.deadline, null);
+  run(S, 130);
+  assert.ok(S._liverMin > 30 && S.map >= 65 && S.sao2 >= 0.9);
+  assert.equal(S.running, true);
+  assert.equal(E.advancedDevice(S, 'tpe').active, true);
   assert.equal(E.advancedDeviceCost(S), 12000);
 }
 
@@ -649,11 +654,16 @@ function roundTrip(S) {
 
   const terminal = bed();
   act(terminal, 'vvEcmo');
-  terminal.insult.acid = 4;
+  terminal.rhythm = 'asystole';
+  terminal.asystoleInsult = 4.1;
   E.tick(terminal, 0.2);
-  assert.ok(terminal.death);
-  close(terminal.cost, 45000 + 2000 * 0.2 / 3600);
-  assert.equal(E.advancedDevice(terminal, 'vvEcmo').stoppedAt, 0.2);
+  assert.equal(terminal.death, null);
+  const deadline = terminal.arrestStartedAt + 90;
+  while (terminal.t < deadline && terminal.running) E.tick(terminal, Math.min(10, deadline - terminal.t));
+  assert.equal(terminal.death?.reason, '心脏骤停，复苏失败');
+  close(terminal.death.t, deadline);
+  close(terminal.cost, 45000 + 2000 * deadline / 3600);
+  assert.equal(E.advancedDevice(terminal, 'vvEcmo').stoppedAt, deadline);
   const deathCost = terminal.cost;
   E.tick(terminal, 3600);
   assert.equal(terminal.cost, deathCost);

@@ -815,6 +815,11 @@ if (require.main === module) {
   const MODS = G.MODULES.filter(m => (!ONLY || m.id === ONLY) && (m.weight || 0) > 0);  /* weight=0 视为停用 */
   const rows = [];
   let pass = true;
+  // 六小时内仍可能保有循环和呼吸，未治疗的病例须继续满足出院拦截。
+  const noDeathQuota = new Set([
+    'hyponatremia', 'myxedema', 'dka', 'hypogly', 'apap', 'htnEmergency', 'hhs', 'co',
+    'heatstroke', 'liverFailure', 'burn', 'seizure', 'preeclampsia', 'mtxDelayed',
+  ]);
 
   for (const m of MODS) {
     const probe = E.create(G.generate(Math.max(2, G.minimumDifficulty(m)), 7, [m.id]));
@@ -830,12 +835,9 @@ if (require.main === module) {
     const noneDead = untreated.filter(r => r.outcome === '死亡').length;
     // 入院前已降温的热射病可最终恢复。仍要观察降温后的肝功能继续恶化。
     const lateCourseFailures = previouslyCooled.filter(r => r.peakHeatstrokeLiverInjury < 0.40);
-    /* 少数病理在 6 小时观察窗内「不处理也不会死」（低钠、甲减危象属于慢性恶化），
-       对它们只要求不放任出院，不强制死亡比例 */
-    const SLOW_DEATH = ['hyponatremia', 'myxedema'];
     // 专科病例包含有脉稳定型，留观期间强制死亡会扭曲自然病程。
     const specialist = (m.since ?? 1) > HISTORICAL_TEACHING_VERSION && G.minimumDifficulty(m) === G.maximumDifficulty();
-    const needDeath = specialist || SLOW_DEATH.includes(m.id) ? 0 : 0.7;
+    const needDeath = specialist || noDeathQuota.has(m.id) ? 0 : 0.7;
     const requiredHints = specialist ? 0 : 2; // 专科首诊依靠主动取得证据。
     const ok = treatOk / SEEDS.length >= 0.9
             && noneBad === untreated.length

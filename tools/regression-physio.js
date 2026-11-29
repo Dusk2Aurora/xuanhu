@@ -780,7 +780,8 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
   advance(hot, 45); advance(drugOnly, 45);
   check('物理降温达标后停止且继续恢复', hot.running && !hot.env.cooling && hot.heatstrokeCooled &&
     hot.temp < 38.5 && hot.temp >= 36 && hot.history.some(p => p.temp > 40), hot.temp.toFixed(1) + '℃');
-  check('普通退热药不解除热射病负荷', drugOnly.heatstrokeDrive === 1.30 && !!drugOnly.death, '未启动物理降温');
+  check('普通退热药不解除热射病负荷', drugOnly.heatstrokeDrive === 1.30 && drugOnly.temp > 40 &&
+    !E.dischargeCheck(drugOnly).ok, '持续超高热并拦截出院');
 
   const thyroid = E.create(G.generate(7, 13, ['thyroid']));
   E.give(thyroid, 'propylthiouracil', 200);
@@ -1676,10 +1677,62 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
   circulation.vol = 1;
   E.tick(circulation, 1);
   advance(circulation, 59);
-  const secondWindow = !circulation.death;
+  const secondWindow = !circulation.death && circulation.criticalCondition?.phase !== 'critical';
   E.tick(circulation, 1.1);
   check('极低血压从实际发生时计时，恢复后重新计时', firstTransient && timerCleared && secondWindow &&
-    circulation.death?.reason === '低血容量性休克失代偿', `复发并持续符合时间条件后的结局 ${circulation.death?.reason}`);
+    circulation.criticalCondition?.phase === 'critical', '复发且持续低灌注 60 秒后进入危重处置窗口');
+  const shockDeadline = circulation.criticalCondition.deadline;
+  assert.equal(shockDeadline, circulation.t + 120);
+
+  const { cas, ...state } = circulation;
+  const saved = JSON.parse(JSON.stringify(state));
+  const restored = Object.assign(E.create(cas), saved);
+  E.restorePatient(restored, saved);
+  advance(restored, shockDeadline - restored.t - 1);
+  assert.equal(restored.criticalCondition?.deadline, shockDeadline);
+  assert.equal(restored.death, null);
+  E.tick(restored, 1);
+  assert.equal(restored.death?.t, shockDeadline);
+  assert.equal(restored.death.reason, '循环衰竭（持续严重低灌注）');
+  assert.equal(restored.death.underlyingCause, '低血容量性休克');
+
+  circulation.vol = volume;
+  advance(circulation, 10);
+  assert.equal(circulation.criticalCondition, null);
+  advance(circulation, 120);
+  assert.equal(circulation.death, null);
+  circulation.vol = 1;
+  E.tick(circulation, 1);
+  advance(circulation, 60);
+  assert.equal(circulation.criticalCondition?.deadline, circulation.t + 120);
+
+  const acidosis = makeBed({ hco3: 6 });
+  acidosis.insult.acid = 2.25;
+  E.tick(acidosis, 1);
+  assert.equal(acidosis.criticalCondition?.phase, 'warning');
+  assert.equal(acidosis.death, null);
+  acidosis.insult.acid = 3;
+  advance(acidosis, 130);
+  assert.equal(acidosis.criticalCondition?.phase, 'warning');
+  assert.equal(acidosis.criticalCondition.deadline, null);
+  assert.ok(acidosis.insult.acid > 3 && acidosis.ph < 6.98 && acidosis.map >= 65 && acidosis.sao2 >= 0.9);
+  assert.equal(acidosis.death, null);
+  const injury = acidosis.insult.acid;
+  acidosis.hco3 = 24;
+  E.tick(acidosis, 10);
+  assert.equal(acidosis.criticalCondition, null);
+  assert.equal(acidosis.insult.acid, injury);
+
+  const arrest = makeBed();
+  arrest.rhythm = 'asystole';
+  arrest.asystoleInsult = 4.1;
+  E.tick(arrest, 1);
+  const arrestDeadline = arrest.arrestStartedAt + 90;
+  advance(arrest, arrestDeadline - arrest.t - 1);
+  assert.equal(arrest.death, null);
+  E.tick(arrest, 1);
+  assert.equal(arrest.death?.t, arrestDeadline);
+  assert.equal(arrest.death.reason, '心脏骤停，复苏失败');
 }
 
 {

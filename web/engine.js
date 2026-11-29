@@ -1017,6 +1017,7 @@ function create(caseId, identity = IDENTITY) {
     log: [], tests: {}, labSnap: {}, labPrevious: {}, lungExam: { latest: null, previous: null }, xrayReports: [],
     diagnosticReports: [],
     death: null, discharged: false, dischargeOutcome: null,
+    criticalCondition: null, criticalCourses: {}, arrestStartedAt: null,
     delivered: false, deliveryStartedAt: null, deliveryAt: null,
     tpeBurdenRelief: 0,
     caProtectUntil: -1, dialysisUntil: -1, o2: 0, fio2: ROOM_AIR_OXYGEN, oxygenFlow: 0, mapBoost: 0,
@@ -1111,6 +1112,10 @@ function create(caseId, identity = IDENTITY) {
     S.rescueDrugCost = rescueDrugCost0;
     S.coverageCost = coverageCost0;
     S.death = null; S.discharged = false; S.running = true;
+    S.criticalCondition = null; S.criticalCourses = {};
+    S.arrestStartedAt = isArrest(S) ? S.t : null;
+    if (S.severeHypotensionSince != null) S.severeHypotensionSince = S.t;
+    if (S.severeHypoxemiaSince != null) S.severeHypoxemiaSince = S.t;
   })();
 
   if (S.tags.includes('aki')) {
@@ -2990,8 +2995,10 @@ function advancePhysiology(S, dtSec) {
   const chemo = (clamp((7.40 - S.ph) * 55, 0, 18) + clamp((S.paco2 - 42) * 0.5, 0, 10))
               * (1 - 0.95 * depress) * thyroidDrive;
   const hypoxDrive = clamp((94 - S.spo2) * 0.55, 0, 12) * (1 - 0.80 * depress) * thyroidDrive;
+  // 严重颅内压迫可抑制脑干呼吸驱动，机械通气仍可维持氧合。
+  const brainstemDrive = 1 - 0.90 * clamp((S.icp - 0.95) / 0.70, 0, 1);
   const rrT = clamp((12 - 8 * depress - 7 * thyroidDepression + (S.mod.rr || 0) + chemo + hypoxDrive + 30 * workLoad
-                     + toxRr + envRr + (S.tags.includes('dka') ? 6 : 0)) * fatigueF, 3, 55);
+                     + toxRr + envRr + (S.tags.includes('dka') ? 6 : 0)) * fatigueF * brainstemDrive, 3, 55);
   if (S.vent) {
     /* 机械通气消除呼吸肌疲劳。 */
     S.fatigue = 0;
@@ -3264,49 +3271,7 @@ function advancePhysiology(S, dtSec) {
   if (tpeSeconds > 0 && ADVANCED.tpeRemainingSeconds(S) === 0) ADVANCED.finishTpe(S, fmt, '疗程完成');
 
   /* ---------- 18. 累积损伤（剂量×时间积分，替代"某指标超阈值 N 分钟"计时器） ---------- */
-  const ins = S.insult;
-  if (ins.hyperosmol == null) ins.hyperosmol = 0;
-  if (S.co > 0) ins.hypox += Math.max(0, 0.85 - S.sao2) * dtMin;
-  ins.dysoxia      += Math.max(0, 1 - S.do2 / Math.max(120, S.do2Crit)) * dtMin;
-  ins.acid         += Math.max(0, 6.98 - S.ph) * dtMin;
-  /* 高碳酸血症从 60 mmHg 起算（原来只在 85 以上才算，阿片中毒永远等不到） */
-  ins.hypercapnia  += clamp((S.paco2 - 60) / 30, 0, 2) * dtMin;
-  ins.shock        += hasPulse(S) ? clamp((68 - S.map) / 12, 0, 2.5) * dtMin : 0;
-  ins.hyperthermia += Math.max(0, S.temp - 40.2) * dtMin;
-  ins.hypogly      += Math.max(0, 2.2 - S.glu) * dtMin;
-  ins.dysoxia      += Math.pow(S.coHb || 0, 2) * 1.2 * dtMin;   // CO 中毒：按碳氧血红蛋白平方累积（累积暴露）
-  ins.icp          += Math.max(0, (S.icp || 0) - 0.55) * dtMin;
-  ins.hyperosmol   += ((S.glu || 0) > 35 && (S.gcs || 15) <= 9) ? dtMin * 0.5 : 0;   // 高渗性昏迷
-  if (hasPulse(S) && S.map < 30) S.severeHypotensionSince ??= S.t;
-  else S.severeHypotensionSince = null;
-
-  /* 暴发性肝衰竭：肝损到顶 + 凝血崩溃，即使血压还撑得住也会死 */
-  if ((S.hepatotox || 0) >= 0.95 && (S.coag || 1) < 0.35) S._liverMin = (S._liverMin || 0) + dtMin;
-  else S._liverMin = 0;
-  if (!S.death && S._liverMin > 30) endCase(S, 'death', '暴发性肝衰竭');
-
-  if (!S.death) {
-    const arrestFatal = isArrest(S) && (ins.dysoxia > 12 || (S.rhythm === 'asystole' && S.asystoleInsult > 4));
-    if (arrestFatal) endCase(S, 'death', '心脏骤停，复苏失败');
-    else if (ins.shock > 30 || (S.severeHypotensionSince != null && S.t - S.severeHypotensionSince >= 60)) {
-      /* 同样的"持续低灌注"，按病因给出死因，便于教学复盘 */
-      const why = (S.hepatotox || 0) > 0.6 ? '暴发性肝衰竭（循环衰竭）'
-                : (S.infection || 0) > 0.5 ? '感染性休克失代偿'
-                : (S.bleedRate && !S.bleedStopped) ? '失血性休克失代偿'
-                : S.vol < 3.2 ? '低血容量性休克失代偿'
-                : '休克失代偿（持续低灌注）';
-      endCase(S, 'death', why);
-    }
-    else if (ins.dysoxia > 25) endCase(S, 'death', '组织缺氧（DO₂ 持续低于临界值）');
-    else if (ins.hypox > 8) endCase(S, 'death', '严重低氧血症');
-    else if (ins.acid > 3) endCase(S, 'death', '重度酸中毒');
-    else if (ins.hypercapnia > 25) endCase(S, 'death', '二氧化碳蓄积／呼吸衰竭');
-    else if (ins.hyperthermia > 18) endCase(S, 'death', '超高热（体温失控）');
-    else if (ins.hypogly > 20) endCase(S, 'death', '低血糖脑病');
-    else if (ins.icp > 22) endCase(S, 'death', '脑水肿／脑疝');
-    else if (ins.hyperosmol > 25) endCase(S, 'death', '高渗性昏迷');
-
-  }
+  advanceCriticalCondition(S, dtSec);
 
   finishDelivery(S);
   trackCirculationObservation(S);
@@ -3406,7 +3371,159 @@ function updateCirculation(S) {
   S.do2 = S.co * oxygenContent(S.pao2, oxygenCapacity(S));
 }
 
+const CRITICAL_WARNING_FRACTION = 0.75;
+const CRITICAL_RESPONSE_SECONDS = 120;
+const CRITICAL_STABLE_SECONDS = 30;
+const ARREST_RESPONSE_SECONDS = 90;
+const CRITICAL_CAUSES = [
+  ['shock', 30, '循环灌注不足'],
+  ['dysoxia', 25, '组织氧输送不足'],
+  ['hypox', 8, '严重低氧血症'],
+  ['icp', 22, '进行性颅内压升高'],
+  ['liver', 30, '肝功能严重受损'],
+  ['acid', 3, '重度酸中毒'],
+  ['hypercapnia', 25, '二氧化碳蓄积'],
+  ['hyperthermia', 18, '持续超高热'],
+  ['hypogly', 20, '持续严重低血糖'],
+  ['hyperosmol', 25, '高渗伴意识障碍'],
+];
+const TERMINAL_CONDITIONS = {
+  shock: '循环衰竭（持续严重低灌注）',
+  dysoxia: '组织缺氧（DO₂ 持续低于临界值）',
+  hypox: '呼吸衰竭（持续严重低氧）',
+  icp: '中枢衰竭（深昏迷伴自主呼吸受抑）',
+};
+
+function deathUnderlyingCause(S, mechanism) {
+  if (mechanism === 'icp') {
+    if (S.hematoma >= 0.35) return '颅内血肿';
+    if (S.na < 120) return '重度低钠血症';
+    return null;
+  }
+  if (mechanism === 'arrest') {
+    if (S.k > 7.4 && S.t >= S.caProtectUntil) return '重度高钾血症';
+    if (S.k < 2.6) return '重度低钾血症';
+    if (S.temp < 30) return '重度低体温';
+    if (S.stemi > 0.6 && !S.reperfused) return '持续心肌缺血';
+  }
+  if (S.tensionPTX > 0.45) return '张力性气胸';
+  if (mechanism === 'hypox' || mechanism === 'dysoxia') {
+    if (S.coHb >= 0.20 && mechanism === 'dysoxia') return '一氧化碳中毒';
+    if (S.opioidTox && S.opioidDepress >= 0.7 && !S.vent && S.spontaneousRr <= 8) return '阿片类药物中毒';
+    if (mechanism === 'hypox' || S.map >= 45) return null;
+  }
+  if (S.tamponade > 0.35) return '心脏压塞';
+  if ((S.infection || 0) > 0.5 && S.map < 45) return '感染性休克';
+  if (S.vol < 3.2) return S.bleedRate > 0 && !S.bleedStopped ? '失血性休克' : '低血容量性休克';
+  if (S.hepatotox >= 0.95 && S.coag < 0.35 && S.map < 45) return '暴发性肝衰竭';
+  return null;
+}
+
+function advanceCriticalCondition(S, dtSec) {
+  const ins = S.insult;
+  const dtMin = dtSec / 60;
+  const inArrest = isArrest(S);
+  const criticalDelivery = Math.max(120, S.do2Crit);
+  const rates = {
+    hypox: S.co > 0 ? Math.max(0, 0.85 - S.sao2) : 0,
+    dysoxia: Math.max(0, 1 - S.do2 / criticalDelivery) + Math.pow(S.coHb || 0, 2) * 1.2,
+    acid: Math.max(0, 6.98 - S.ph),
+    hypercapnia: clamp((S.paco2 - 60) / 30, 0, 2),
+    shock: inArrest ? 0 : clamp((68 - S.map) / 12, 0, 2.5),
+    hyperthermia: Math.max(0, S.temp - 40.2),
+    hypogly: Math.max(0, 2.2 - S.glu),
+    icp: Math.max(0, (S.icp || 0) - 0.55),
+    hyperosmol: S.glu > 35 && S.gcs <= 9 ? 0.5 : 0,
+  };
+  // 病程模块也会在引擎步长之间增加低氧和脑水肿损伤。
+  const extraHypox = ins.hypox > S._monitoredHypox;
+  const extraIcp = ins.icp > S._monitoredIcp;
+  for (const id in rates) ins[id] = (ins[id] ?? 0) + rates[id] * dtMin;
+  S._monitoredHypox = ins.hypox;
+  S._monitoredIcp = ins.icp;
+
+  if (!inArrest && S.map < 30) S.severeHypotensionSince ??= S.t;
+  else S.severeHypotensionSince = null;
+  if (!inArrest && S.co > 0 && S.sao2 < 0.60) S.severeHypoxemiaSince ??= S.t;
+  else S.severeHypoxemiaSince = null;
+  const severeShock = S.severeHypotensionSince == null ? 0 : (S.t - S.severeHypotensionSince) / 60;
+  const severeHypoxemia = S.severeHypoxemiaSince == null ? 0 : (S.t - S.severeHypoxemiaSince) / 60;
+  const liverFailure = (S.hepatotox || 0) >= 0.95 && (S.coag ?? 1) < 0.35;
+  S._liverMin = liverFailure ? (S._liverMin || 0) + dtMin : 0;
+
+  const courses = S.criticalCourses ??= {};
+  if (inArrest) {
+    S.criticalCondition = null;
+    // 骤停期使用独立复苏模型，暂缓非骤停终末窗口。
+    for (const course of Object.values(courses)) {
+      if (course.deadline != null) course.deadline += dtSec;
+      if (course.stableSince != null) course.stableSince += dtSec;
+    }
+    const arrestFatal = ins.dysoxia > 12 || (S.rhythm === 'asystole' && S.asystoleInsult > 4);
+    const perfusionInadequate = S.map < 45 || S.do2 < 0.80 * criticalDelivery;
+    if (arrestFatal && perfusionInadequate && S.t - S.arrestStartedAt + 1e-7 >= ARREST_RESPONSE_SECONDS) {
+      endCase(S, 'death', '心脏骤停，复苏失败', { underlyingCause: S.arrestUnderlyingCause });
+    }
+    return;
+  }
+
+  const terminalPhysiology = {
+    shock: S.map < 45,
+    dysoxia: S.do2 < 0.65 * criticalDelivery,
+    hypox: S.co > 0 && S.sao2 < 0.75,
+    icp: S.icp >= 1.2 && S.gcs === 3 && S.spontaneousRr <= 5,
+  };
+  let current = null;
+  for (const [id, limit, cause] of CRITICAL_CAUSES) {
+    let progress = rates[id] > 0 ? ins[id] / limit : 0;
+    if (id === 'shock') progress = Math.max(progress, severeShock);
+    if (id === 'liver') progress = S._liverMin / limit;
+    if ((id === 'hypox' && extraHypox) || (id === 'icp' && extraIcp)) progress = ins[id] / limit;
+    if (id === 'hypox') progress = Math.max(progress, severeHypoxemia);
+
+    let course = courses[id];
+    const warning = progress >= CRITICAL_WARNING_FRACTION;
+    const critical = progress >= 1 && terminalPhysiology[id];
+    if (course && !critical) {
+      course.stableSince ??= S.t;
+      // 险情在临界值附近短暂反复时，只有再次恶化的时段继续消耗窗口。
+      if (course.deadline != null) course.deadline += dtSec;
+      if (S.t - course.stableSince + 1e-7 >= CRITICAL_STABLE_SECONDS) {
+        course.deadline = null;
+        if (!warning) { delete courses[id]; course = null; }
+      }
+    }
+    if (!warning) continue;
+
+    const phase = critical ? 'critical' : 'warning';
+    const label = id === 'hypox' && rates.hypox === 0 ? '持续病程相关损伤' : cause;
+    const message = critical ? `病情危急：${label}，请立即评估与处置` : `病情恶化预警：${label}，请尽快复评`;
+    if (!course) courses[id] = course = { since: S.t, deadline: null, stableSince: null };
+    if (critical) {
+      course.stableSince = null;
+      course.deadline ??= S.t + CRITICAL_RESPONSE_SECONDS;
+    }
+    if (phase !== course.phase) note(S, `condition-${phase}-${id}`, message, critical ? 'crit' : 'warn');
+    course.phase = phase;
+    const deadline = critical ? course.deadline : null;
+    const reason = critical ? TERMINAL_CONDITIONS[id] : label;
+    if (deadline != null && S.t + 1e-7 >= deadline) {
+      endCase(S, 'death', reason, { underlyingCause: deathUnderlyingCause(S, id) });
+      return;
+    }
+    if (!current || (deadline ?? Infinity) < (current.deadline ?? Infinity)) {
+      current = { id, phase, message, reason, since: course.since, deadline };
+    }
+  }
+  S.criticalCondition = current;
+}
+
 function applyArrestPhysiology(S) {
+  if (S.arrestStartedAt == null) {
+    S.arrestStartedAt = S.t;
+    S.arrestUnderlyingCause = deathUnderlyingCause(S, 'arrest');
+  }
+  S.criticalCondition = null;
   if (S.sv > 0) S.preArrestSv = S.sv;
   if (S.rhythm === 'asystole' && S.asystoleAt == null) S.asystoleAt = S.t;
   S.hr = S.rhythm === 'pulseless_vt' ? (CARDIAC_EMERGENCIES?.rate(S) ?? 190) : 0;
@@ -3425,7 +3542,11 @@ function restoreSinusRhythm(S, sv) {
   S.rhythm = 'sinus';
   S.hr = 96;
   S.sv = sv;
-  if (arrest) S.roscAt = S.t;
+  if (arrest) {
+    S.roscAt = S.t;
+    S.arrestStartedAt = null;
+    S.arrestUnderlyingCause = null;
+  }
   if (priorRhythm === 'monomorphic_vt' || (arrest && S.tags.includes('monomorphicVt'))) S.vtTerminatedAt = S.t;
   if (priorRhythm === 'pulseless_vt' && !S.vent) S.rr = 12;
   S.adenosineBlockUntil = null;
@@ -3488,8 +3609,24 @@ function restoreCardiorespiratory(S, saved) {
     updateOxygenation(S, Number.isFinite(saved.svo2) ? saved.svo2 : null);
     if (roomAirSaturation(S) < 94) S.roomAirStableSince = null;
   }
-  if (isArrest(S)) applyArrestPhysiology(S);
-  else if (oldOxygenModel) updateCirculation(S);
+  if (isArrest(S)) {
+    const priorRosc = saved.roscAt ?? -Infinity;
+    const hasArrestTime = Number.isFinite(saved.arrestStartedAt) &&
+        saved.arrestStartedAt >= priorRosc && saved.arrestStartedAt <= S.t;
+    const asystoleStartedAt = saved.asystoleAt;
+    const hasAsystoleTime = S.rhythm === 'asystole' && Number.isFinite(asystoleStartedAt) &&
+        asystoleStartedAt >= priorRosc && asystoleStartedAt <= S.t;
+    const rhythmStartedAt = hasAsystoleTime ? asystoleStartedAt : S.t;
+    // 旧档的 VF 计时按按压灌注折算，仅作为该次骤停经过时长的下界。
+    const legacyElapsed = Math.max(0, saved._vfMin || 0) * 60;
+    S.arrestStartedAt = hasArrestTime ? saved.arrestStartedAt : Math.max(0, priorRosc, rhythmStartedAt - legacyElapsed);
+    S.arrestUnderlyingCause = saved.arrestUnderlyingCause ?? null;
+    applyArrestPhysiology(S);
+  } else {
+    S.arrestStartedAt = null;
+    S.arrestUnderlyingCause = null;
+    if (oldOxygenModel) updateCirculation(S);
+  }
   if (S.tags.includes('ptx') && saved.chestTubePlaced == null &&
       S.log.some(([, text]) => text === '胸腔闭式引流完成 → 气胸解除')) {
     S.chestTubePlaced = true;
@@ -3502,6 +3639,9 @@ function restoreCardiorespiratory(S, saved) {
     if (S.tags.length === 1 && S.sao2 >= 0.85 && S.history[0]?.t <= 30 &&
         S.history.every(point => point.spo2 >= 85.5)) S.insult.hypox = 0;
   }
+  S._monitoredHypox = saved._monitoredHypox ?? S.insult.hypox;
+  S._monitoredIcp = saved._monitoredIcp ?? S.insult.icp;
+  if (S.death || S.discharged || S.dischargeOutcome) S.criticalCondition = null;
 }
 
 function pulseOximetry(S) {
@@ -3564,26 +3704,28 @@ function note(S, id, msg, lvl) {
   S.log.push([fmt(S.t), msg, lvl === 'crit' || lvl === 'bad' ? 'bad' : 'warn', S.t, null, monitorEvent]);
 }
 
-function endCase(S, type, reason, dischargeOutcome = null) {
+function endCase(S, type, reason, outcome = null) {
   if (S.death || S.discharged || S.dischargeOutcome) return;
-  if (type === 'discharge' && dischargeOutcome?.status !== 'failed' && ADVANCED.dischargeBlockers(S).length) return;
+  if (type === 'discharge' && outcome?.status !== 'failed' && ADVANCED.dischargeBlockers(S).length) return;
   finishPumps(S);
   for (const order of S.pk || []) if (order.infusionMinutes) stopInfusion(S, order);
   ADVANCED.finish(S, fmt);
   S.running = false;
+  S.criticalCondition = null;
   closeVascularAccess(S);
   if (type === 'death') {
     S.death = { t: S.t, reason };
+    if (outcome?.underlyingCause) S.death.underlyingCause = outcome.underlyingCause;
     S.log.push([fmt(S.t), '患者死亡：' + reason, 'bad']);
     return;
   }
-  if (dischargeOutcome) S.dischargeOutcome = dischargeOutcome;
-  if (dischargeOutcome?.status === 'failed') {
+  if (outcome) S.dischargeOutcome = outcome;
+  if (outcome?.status === 'failed') {
     S.log.push([fmt(S.t), '已签字，出院失败：仍有重大问题', 'bad']);
     return;
   }
   S.discharged = true;
-  if (dischargeOutcome?.status === 'penalized') S.log.push([fmt(S.t), '已签字，患者扣分出院', 'warn']);
+  if (outcome?.status === 'penalized') S.log.push([fmt(S.t), '已签字，患者扣分出院', 'warn']);
   else S.log.push([fmt(S.t), '患者出院', 'good']);
 }
 

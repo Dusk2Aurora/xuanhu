@@ -434,13 +434,14 @@ function renderStates() {
   const s = E.snapshot(S);
   const ed = isEDIntake(S);
   const out = [];
-  if (s.rhythm !== 'sinus') out.push(ed ? LIFE_ECG.monitorRhythmLabel(S) : LIFE_ECG.rhythmLabel(S));
-  const gcsSource = ed ? edReading(S, E.knownResults(S), 'gcs') : null;
-  const gcs = ed ? gcsSource?.value : s.gcs;
-  const severity = consciousnessStatus(gcs);
-  const source = gcsSource ? (gcsSource.reportId ? '上次查体 ' : '首测 ') : '';
-  const consciousness = severity ? `${severity === 'crit' ? '意识障碍' : '意识减退'}（${source}GCS ${gcs}）` : '';
-  if (consciousness) out.push(consciousness);
+  if (s.rhythm !== 'sinus' || LIFE_ECG.hasVentricularEctopy(S)) {
+    out.push(ed ? LIFE_ECG.monitorRhythmLabel(S) : LIFE_ECG.rhythmLabel(S));
+  }
+  const bedsideSigns = E.bedsideMentalSigns(S).map(sign => ({
+    ...sign, label: !ed && (sign.name === '意识障碍' || sign.name === '意识减退')
+      ? `${sign.name}（GCS ${s.gcs}）` : sign.name,
+  }));
+  out.push(...bedsideSigns.map(sign => sign.label));
   if (!ed) {
     if (s.k > 5.5) out.push('高血钾');
     if (s.k < 3.5) out.push('低血钾');
@@ -457,8 +458,6 @@ function renderStates() {
   if (s.spo2 != null && s.spo2 < 92) out.push('低氧血症');
   if (s.sys < 90) out.push('低血压');
   if (ed) {
-    const convulsions = E.convulsionSigns(S);
-    if (convulsions) out.push(convulsions);
     if (S.bleedingSites?.trauma > 0) out.push('可见活动性外出血');
   } else {
     const tempLabel = temperatureLabel(S.temp);
@@ -497,7 +496,7 @@ function renderStates() {
   if (env.cooling) out.push('物理降温中');
   if (env.warming) out.push('被动保暖中');
   if (!out.length && !bedEmergencyMessage(S)) out.push(ed ? '床旁监护中' : '生命体征平稳');
-  const states = $('#states'), labels = out.join('|');
+  const states = $('#states'), labels = JSON.stringify([out, bedsideSigns]);
   if (states.dataset.labels === labels) return;
   states.dataset.labels = labels;
   states.innerHTML = out.map((t, i) =>
@@ -505,14 +504,13 @@ function renderStates() {
   /* 点状态标签 → 术语卡 */
   document.querySelectorAll('#states .spill').forEach(el => {
     el.style.cursor = 'pointer';
+    const sign = bedsideSigns.find(item => item.label === el.dataset.state);
+    if (sign) el.title = sign.finding;
     el.addEventListener('click', () => {
       const name = el.dataset.state;
-      if (name === consciousness) {
-        $('#vitals [data-v="gcs"]').click();
-        return;
-      }
-      const card = window.GLOSSARY && window.GLOSSARY.renderCard(name);
-      if (card) openDetail(card.title, card.sub, card.kv, '');
+      const card = window.GLOSSARY && window.GLOSSARY.renderCard(sign?.name ?? name);
+      if (sign) openDetail(name, '床旁观察', [['当前所见', sign.finding], ...(card?.kv.slice(1) ?? [])], '');
+      else if (card) openDetail(card.title, card.sub, card.kv, '');
       else if (window.GLOSSARY) openGlossary(name);
       else toast(name);
     });
@@ -1841,7 +1839,47 @@ function actionRows(patient) {
   return groups;
 }
 
+function openDefib(patient, action) {
+  const energies = E.DEFIB_ENERGIES;
+  const energyRows = energies.map(joules => ({
+    n: `${joules} J`, tag: '', amt: '',
+    run: () => {
+      if (!hasCurrentWard() || !E.setDefibEnergy(patient, joules)) return;
+      syncSelection();
+      saveGame();
+    },
+  }));
+  openSheet(action.name, `${patient.patient.name} · 非同步`, [
+    { sec: '除颤能量' },
+    ...energyRows,
+    { n: '执行电除颤', tag: '', amt: action.cost ? money(action.cost) : '—', run: () => {
+      if (hasCurrentWard()) performAction('defib', action);
+    } },
+    { n: '返回复苏与心律', tag: '', amt: '返回', run: () => openActionSheet(patient, 'resuscitation') },
+  ], patient);
+  const buttons = Array.from($('#sheetList').querySelectorAll('.drow'));
+  const energyButtons = buttons.slice(0, energies.length);
+  const confirm = buttons[energies.length].querySelector('.nm');
+  const markers = energyButtons.map(button => button.querySelector('.tag'));
+  for (const marker of markers) marker.setAttribute('aria-hidden', 'true');
+
+  function syncSelection() {
+    const selected = patient.defibEnergy;
+    energies.forEach((joules, i) => {
+      const active = joules === selected;
+      energyButtons[i].setAttribute('aria-pressed', String(active));
+      markers[i].textContent = active ? '已选' : '';
+    });
+    confirm.textContent = `执行电除颤 · ${selected} J`;
+  }
+  syncSelection();
+  energyButtons[energies.indexOf(patient.defibEnergy)]?.focus({ preventScroll: true });
+}
+
 function actionRow(patient, id, a) {
+  if (id === 'defib') return {
+    n: a.name, tag: `非同步 · ${patient.defibEnergy} J`, amt: '调节', run: () => openDefib(patient, a),
+  };
   if (id === 'aortic_replacement' || id === 'tevar') return {
     n: a.name, tag: id === 'tevar' ? '血管腔内介入' : '心外科',
     amt: money(a.cost), run: () => openAorticOrder(patient, id),
@@ -2595,9 +2633,9 @@ function openReports() {
   const monitor = !isEDIntake(S) && isSevere(S) ? E.snapshot(S) : null;
   if (monitor) rows.push(...monitorReportRows(monitor));
   if (!rows.length) rows.push(['暂无报告', '在「检查」查体或开单，结果回报后可在这里复阅。']);
-  const potassium = E.knownResults(S).k?.value;
+  const potassiumWarning = !isEDIntake(S) && (monitor?.k > 6.5 || E.knownResults(S).k?.value > 6.5);
   openDetail('报告', S.patient.name + ' · ' + reports.length + ' 份已记录', rows,
-    monitor?.k > 6.5 || potassium > 6.5 ? '最近的血钾读数达到游戏危急值。' : '');
+    potassiumWarning ? '最近的血钾读数达到游戏危急值。' : '');
   $('#detail').dataset.view = 'reports';
 }
 
@@ -2646,18 +2684,41 @@ function monitorReportRows(monitor) {
 }
 
 /* ---------------- 时钟 / 主循环 ---------------- */
+// 首诊床位只显示监护可见的异常或下一项床旁复评，保留未检查病因。
+function emergencyReassessment(patient, id) {
+  const vitals = E.snapshot(patient);
+  switch (id) {
+    case 'shock':
+    case 'dysoxia':
+      if (vitals.sys < 90) return '低血压 · 收缩压 ' + vitals.sys + ' mmHg';
+      return '复查末梢灌注与血压';
+    case 'hypox':
+      if (vitals.spo2 == null) return '脉氧无信号 · 核实呼吸与循环';
+      if (vitals.spo2 < 92) return '低氧 · SpO₂ ' + vitals.spo2 + '%';
+      return '复查氧合与呼吸';
+    case 'icp': return '复查意识、瞳孔与自主呼吸';
+    case 'liver': return '复查凝血与肝功能';
+    case 'acid':
+    case 'hypercapnia': return '复查呼吸与血气';
+    case 'hyperthermia': return '复测体温 · 评估降温效果';
+    case 'hypogly': return '复测床旁血糖';
+    case 'hyperosmol': return '复查意识、血糖与电解质';
+    default: return '复测生命体征';
+  }
+}
+
 function bedEmergencyLabel(patient) {
   if (!patient?.running) return '';
   if (E.isArrest(patient)) {
     if (patient.rhythm === 'vf') return '室颤';
     if (patient.rhythm === 'asystole') return '心静止';
-    if (patient.rhythm === 'pea') return '有组织心律伴循环恶化';
+    if (patient.rhythm === 'pea') return '有组织电活动 · 查中央脉搏';
     return '室速伴循环恶化';
   }
   const condition = patient.criticalCondition;
   if (!condition) return '';
   if (!isEDIntake(patient) && condition.reason) return condition.reason.split('（')[0];
-  return condition.phase === 'critical' ? '病情危急' : '病情恶化';
+  return (condition.phase === 'critical' ? '危急 · ' : '') + emergencyReassessment(patient, condition.id);
 }
 
 function bedEmergencyMessage(patient) {
@@ -2665,15 +2726,13 @@ function bedEmergencyMessage(patient) {
   if (E.isArrest(patient)) {
     if (patient.rhythm === 'vf') return '室颤！立即除颤';
     if (patient.rhythm === 'asystole') return '心静止，请立即复苏';
-    if (patient.rhythm === 'pea') return '有组织心电活动伴循环恶化，请立即检查中央脉搏';
+    if (patient.rhythm === 'pea') return '有组织心电活动，患者无反应，请立即检查中央脉搏';
     return '室速伴循环恶化，请在「检查 → 床旁查体」立即检查中央脉搏';
   }
   const condition = patient.criticalCondition;
   if (!condition) return '';
   if (!isEDIntake(patient)) return condition.message;
-  return condition.phase === 'critical'
-    ? '病情危急，请立即床旁评估与处置'
-    : '病情持续恶化，请尽快床旁复评';
+  return (condition.phase === 'critical' ? '危急，立即床旁评估：' : '请尽快床旁评估：') + emergencyReassessment(patient, condition.id);
 }
 
 function collectEmergencyAlerts() {
@@ -2851,7 +2910,7 @@ function pumpSound(ts, warnings, rPeak, inLobby) {
   for (const [i, bed] of beds.entries()) {
     const patient = bed.S;
     const bedIndex = beds.length > 1 ? i : undefined;
-    if (patient.rhythm === 'vf' || patient.rhythm === 'pulseless_vt') {
+    if (patient.rhythm === 'vf' || patient.rhythm === 'pulseless_vt' || patient.rhythm === 'pea') {
       if (ts >= (bed.nextVfAlarmAt ?? 0)) {
         SOUND.alarm(patient, bedIndex);
         bed.nextVfAlarmAt = ts + 1500;
@@ -3013,13 +3072,14 @@ function edAttentionReason(st) {
 
 function edReviewReadings(patient) {
   const { hr, rr, sys, spo2, rhythm } = E.snapshot(patient);
-  return { hr, rr, sys, spo2, rhythm, convulsions: E.convulsionSigns(patient),
+  return { hr, rr, sys, spo2, rhythm, ectopy: LIFE_ECG.hasVentricularEctopy(patient), convulsions: E.convulsionSigns(patient),
     externalBleeding: patient.bleedingSites?.trauma > 0 };
 }
 
 function edReviewChange(patient, start) {
   const current = edReviewReadings(patient);
   if (current.rhythm !== start.rhythm) return '监护心律变化，请复评';
+  if (current.ectopy !== !!start.ectopy) return current.ectopy ? '监护出现室性早搏' : '监护未再见室性早搏';
   if (current.convulsions !== start.convulsions) return current.convulsions ?? '未再见抽搐';
   if (current.externalBleeding !== start.externalBleeding) return current.externalBleeding ? '可见活动性外出血' : '未再见活动性外出血';
   for (const [field, label, unit, delta] of [
@@ -3336,6 +3396,7 @@ function settleBeds() {
         const st = review.st;
         openDetail('本床探索结束', st.patient.name,
           [['模拟时间', caseTime(st.t)], ['结束情况', escapeHtml(st.death?.reason || '主动结束')],
+           ...(st.death?.mechanism ? [['骤停前机制', escapeHtml(st.death.mechanism)]] : []),
            ...(st.death?.underlyingCause ? [['基础病因', escapeHtml(st.death.underlyingCause)]] : []),
            ['处置参考费用', money(costSummary(st).total)],
            ['操作记录', buildTimeline(st).map(([time, message]) => escapeHtml(time + ' · ' + message)).join('<br>') || '无操作记录']], '');
@@ -3651,6 +3712,7 @@ function archiveCase(st, wardCount) {
   if (st.death) {
     const s = E.snapshot(st);
     record.死因 = st.death.reason;
+    if (st.death.mechanism) record.骤停前机制 = st.death.mechanism;
     if (st.death.underlyingCause) record.基础病因 = st.death.underlyingCause;
     record.终末血钾 = s.k;
     record.终末pH = s.ph;
@@ -3727,8 +3789,12 @@ function openCaseRecord(r, retryCase = archivedCaseRetry(r)) {
     summary.push(['医保支付', money(ins.支付)], ['家庭自付', money(ins.自付)]);
     if (ins.家庭承受力 != null) summary.push(['家庭承受力', money(ins.家庭承受力)]);
   }
-  if (r.死因) summary.push([r.基础病因 ? '直接死因' : '死因', r.死因]);
-  if (r.基础病因) summary.push(['基础病因', r.基础病因]);
+  if (r.死因) {
+    const { mechanism, underlyingCause } = E.deathAttribution(r.骤停前机制, r.基础病因);
+    summary.push([underlyingCause || mechanism ? '直接死因' : '死因', r.死因]);
+    if (mechanism) summary.push(['骤停前机制', mechanism]);
+    if (underlyingCause) summary.push(['基础病因', underlyingCause]);
+  }
   if (r.终末血钾 != null) summary.push(['终末血钾', r.终末血钾 + ' mmol/L'], ['终末 pH', r.终末pH]);
   summary.push(...caseSettingsRows(r.设置));
   for (const note of r.病史复盘 || []) summary.push(['病史复盘', note]);
@@ -4077,7 +4143,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.60.9';
+const APP_VERSION = '1.61.1';
 /* 官方入口：GitHub Pages 放网页版（每次 push 自动部署），
    Releases 放安装包（CI 构建，固定地址永远最新）。 */
 const OFFICIAL_SITE = 'https://shuangyewu-9264.github.io/xuanhu';
@@ -5204,6 +5270,10 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.61.1', notes: ['VA-ECMO 支持期间按实际灌注评估复苏机会，严重颅内损伤保留独立观察窗口。', '电除颤支持按床选择 120、150 或 200 J，复律后按自主搏量判断有无脉搏，操作提示随循环支持状态调整。'] },
+  { v: '1.61.0', notes: ['持续重度酸中毒、低血糖与高热会累积器官损伤，纠正病因后可逐步恢复。', '室颤期间心肌损伤取决于实际灌注及持续时间。短时转复后需继续维持有效循环。', '死亡复盘分别记录骤停前机制和基础病因，活动性肺栓塞可追溯。'] },
+  { v: '1.60.11', notes: ['各模式床旁指征直接显示可观察的意识和行为变化。低灌注叠加急性心肌缺血时可出现室性早搏、室颤与复律后再发，及时纠因和维持灌注可使心律稳定。'] },
+  { v: '1.60.10', notes: ['新增泮托拉唑静滴与口服，抑酸治疗可辅助控制上消化道失血。修正药物联用与过量引发的抽搐。', '首诊床位预警显示可见异常或具体复评项目，N6 及以上报告页取消额外的血钾危急值提示。持续严重低灌注、低氧或氧输送不足可进展为无脉电活动，保留复苏窗口。'] },
   { v: '1.60.9', notes: ['N7 专科与罕见病例可合并一至两种伴病。部分高危表现限制伴病数量，无脉室速保留单病抢救。既有床位与会诊码按原版本重建。'] },
   { v: '1.60.8', notes: ['进行中的普通血液透析可在操作菜单提前终止。确认后按实际停机时间结束净化与超滤，本次开机费保留。'] },
   { v: '1.60.7', notes: ['菜单新增分项「出院规范」。停透后区分首个观察窗内的小幅肌酐回升与后续恶化。', '胰岛素储备不足时，感染与低灌注可驱动继发产酮。床旁血酮复查、酸碱变化和结算诊断使用相应的血酮负荷。'] },

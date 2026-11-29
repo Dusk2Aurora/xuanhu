@@ -143,7 +143,7 @@ function startEcmo(S) {
       assert.equal(E.hasPulse(unsupported), false);
       assert.equal(unsupported.arrestStartedAt, arrestedAt);
       assert.equal(unsupported.arrestUnderlyingCause, '三环类抗抑郁药过量');
-      assert.equal(unsupported.arrestMechanism, '心肌收缩严重受损');
+      assert.equal(unsupported.arrestMechanism, '自主每搏输出严重不足');
       assert.equal(unsupported.events.at(-1).id, 'pea');
       assert.equal(unsupported.death, null);
     }

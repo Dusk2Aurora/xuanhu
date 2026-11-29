@@ -413,6 +413,18 @@ const LEGACY_INFUSIONS = {
 const DELIVERY_DURATION = 10 * 60;
 const CPR_ROUND_SECONDS = 120;
 const ECPR_FLOW = 3;
+const DEFIB_ENERGIES = Object.freeze([120, 150, 200]);
+const DEFAULT_DEFIB_ENERGY = 200;
+
+function setDefibEnergy(S, joules) {
+  if (!DEFIB_ENERGIES.includes(joules)) return false;
+  S.defibEnergy = joules;
+  return true;
+}
+
+function arrestSupportPrompt(S) {
+  return circuitFlowVA(S) >= ECPR_FLOW ? '维持 VA-ECMO 支持并复评灌注' : '继续按压';
+}
 const PROCEDURE_REVIEW_SECONDS = 10 * 60;
 
 function caseDifficulty(S) {
@@ -817,11 +829,13 @@ const ACTIONS = {
 
   defib: {
     name: '电除颤', cost: 0,
-    desc: '室颤 / 无脉性室速适用，双相 150–200 J。对心静止无效。',
+    desc: '用于室颤或无脉性室速。可选双相能量 120、150 或 200 J，两次放电间隔至少 10 秒。',
     apply: (S) => {
       if (!S.running) { S.log.push(['操作', '当前病例已结束', 'warn']); return; }
       const manualOverride = allowsRiskyActions(S);
       const shockable = S.rhythm === 'vf' || S.rhythm === 'pulseless_vt';
+      const joules = S.defibEnergy ?? DEFAULT_DEFIB_ENERGY;
+      const energyFactor = 0.8 + 0.2 * joules / DEFAULT_DEFIB_ENERGY;
       if (shockable || manualOverride) {
         if (S.t - Math.max(S.lastDefibrillationAt ?? -Infinity, S.lastCardioversionAt ?? -Infinity) < 10) {
           S.log.push(['操作', '除颤仪正在重新充电', 'warn']);
@@ -829,7 +843,8 @@ const ACTIONS = {
         }
         S.lastDefibrillationAt = S.t;
       }
-      if (S.rhythm === 'pulseless_vt' && (S._vfMin || 0) < 1 && arrestMyocardialInjury(S) < 0.15) {
+      const earlyVt = S.rhythm === 'pulseless_vt' && (S._vfMin || 0) < 1 && arrestMyocardialInjury(S) < 0.15;
+      if (earlyVt && joules === DEFAULT_DEFIB_ENERGY) {
         finishDefibrillation(S);
       } else if (shockable) {
         const early = Math.max(0, 1 - ((S._vfMin || 0) / 3.5));
@@ -841,14 +856,14 @@ const ACTIONS = {
         // 持续的缺血性低灌注会降低复律成功率；有效循环支持可减轻这一影响。
         const perfusionPenalty = 0.20 * ischemicPerfusionStress(S) + 0.26 * arrestMyocardialInjury(S);
         const prob = clamp(0.20 + 0.35 * early + drugBonus - perfusionPenalty, 0.05, 0.85);
-        if (Math.random() < prob) {
+        if (Math.random() < (earlyVt ? 1 : prob) * energyFactor) {
           finishDefibrillation(S);
         } else {
-          S.log.push(['操作', '电除颤 200 J → 未成功，继续按压', 'warn']);
+          S.log.push(['操作', `电除颤 ${joules} J → 未成功，${arrestSupportPrompt(S)}`, 'warn']);
         }
       } else if (manualOverride) {
         if (isArrest(S)) {
-          deductActionScore(S, 5, S.rhythm === 'asystole' ? '已释放非适应证电击 → 心静止持续' : '已释放非适应证电击 → 心脏骤停持续', 'bad');
+          deductActionScore(S, 5, `已释放非适应证电击 ${joules} J → ${S.rhythm === 'asystole' ? '心静止持续' : '心脏骤停持续'}`, 'bad');
           return;
         }
         S.inappropriateShockUntil = S.t + 120;
@@ -856,7 +871,7 @@ const ACTIONS = {
         S._vfRisk = (S._vfRisk || 0) + 0.42;
         if (S._vfRisk > VF_RISK_THRESHOLD) triggerVf(S);
         else updateCirculation(S);
-        deductActionScore(S, 5, S.rhythm === 'vf' ? '已误用非同步电击 → 诱发室颤' : '已误用非同步电击 → 心肌收缩暂时减弱', 'bad');
+        deductActionScore(S, 5, `已误用非同步电击 ${joules} J → ${S.rhythm === 'vf' ? '诱发室颤' : '心肌收缩暂时减弱'}`, 'bad');
       } else if (isArrest(S)) {
         deductActionScore(S, 5, S.rhythm === 'asystole' ? '电除颤 → 无效（心静止不能除颤）' : '电除颤 → 无效，当前为非可除颤节律', 'bad');
       } else {
@@ -980,6 +995,7 @@ function syncPatientFields(S) {
 
 function restorePatient(S, saved = S) {
   syncPatientFields(S);
+  S.defibEnergy = DEFIB_ENERGIES.includes(saved.defibEnergy) ? saved.defibEnergy : DEFAULT_DEFIB_ENERGY;
   // 旧版的 score 未参与结算。已生效的带教扣分及骤停计数仍由各自字段保存。
   delete S.score;
   restoreVascularAccess(S, saved.vascularAccess);
@@ -1043,7 +1059,7 @@ function create(caseId, identity = IDENTITY) {
     pk: [], pumps: {}, benzoPkVersion: 1, mod: makeMod(), modBase: makeMod(),
     log: [], tests: {}, labSnap: {}, labPrevious: {}, lungExam: { latest: null, previous: null }, xrayReports: [],
     diagnosticReports: [],
-    death: null, discharged: false, dischargeOutcome: null,
+    death: null, discharged: false, dischargeOutcome: null, defibEnergy: DEFAULT_DEFIB_ENERGY,
     criticalCondition: null, criticalCourses: {}, arrestStartedAt: null, arrestMechanism: null, arrestUnderlyingCause: null,
     arrestLowPerfusionSeconds: 0, arrestStablePerfusionSeconds: 0, arrestPerfusionRelapsedAt: null,
     arrestMyocardialBurden: 0, arrestMyocardialRecoveryMinutes: 0,
@@ -3609,6 +3625,7 @@ function updateCirculation(S) {
 const CRITICAL_WARNING_FRACTION = 0.75;
 const CRITICAL_RESPONSE_SECONDS = 120;
 const CRITICAL_STABLE_SECONDS = 30;
+const CRITICAL_ICP_EXPOSURE = 22;
 const ARREST_RESPONSE_SECONDS = 90;
 const ARREST_STABLE_SECONDS = 30;
 // 趋势每 10 秒采样，引擎步长可使相邻样本略晚。
@@ -3617,7 +3634,7 @@ const CRITICAL_CAUSES = [
   ['shock', 30, '循环灌注不足'],
   ['dysoxia', 25, '组织氧输送不足'],
   ['hypox', 8, '严重低氧血症'],
-  ['icp', 22, '进行性颅内压升高'],
+  ['icp', CRITICAL_ICP_EXPOSURE, '进行性颅内压升高'],
   ['liver', 30, '肝功能严重受损'],
   ['acid', 3, '重度酸中毒'],
   ['hypercapnia', 25, '二氧化碳蓄积'],
@@ -3736,24 +3753,29 @@ function advanceCriticalCondition(S, dtSec) {
   S._liverMin = liverFailure ? (S._liverMin || 0) + dtMin : 0;
 
   const courses = S.criticalCourses ??= {};
+  const arrestPerfusionAdequate = inArrest && !arrestPerfusionInadequate(S);
+  const severeIcp = S.icp >= 1.2;
+  // 骤停抑制意识和自主呼吸。充分 VA-ECMO 灌注下，用颅压及损伤负荷评估独立中枢衰竭。
+  // 颅压达到脑干呼吸驱动最大抑制点时可开启窗口，已开启的窗口沿用原来的颅压缓解阈值。
+  const supportedArrestIcp = arrestPerfusionAdequate && ADVANCED.active(S, 'vaEcmo') &&
+    ins.icp >= CRITICAL_ICP_EXPOSURE && (S.icp >= 1.65 || courses.icp?.deadline != null);
   const terminalPhysiology = {
     shock: S.map < 45,
     dysoxia: S.do2 < 0.65 * criticalDelivery,
     hypox: S.co > 0 && S.sao2 < 0.75,
-    icp: S.icp >= 1.2 && S.gcs === 3 && S.spontaneousRr <= 5,
+    icp: severeIcp && (inArrest ? supportedArrestIcp : S.gcs === 3 && S.spontaneousRr <= 5),
   };
   if (inArrest) {
     S.criticalCondition = null;
-    // 骤停期使用独立复苏窗口。已有终末窗口暂停，持续纠正对应指标后解除。
+    // 骤停期推进复苏窗口及充分灌注下的中枢窗口，其余终末窗口暂停。
     const recovered = {
       shock: !terminalPhysiology.shock,
       dysoxia: !terminalPhysiology.dysoxia,
       hypox: S.co > 0 && S.sao2 >= 0.75,
-      // 骤停抑制意识和自主呼吸，这时用颅压判断中枢病变是否缓解。
-      icp: S.icp < 1.2,
+      icp: !severeIcp,
     };
     for (const [id, course] of Object.entries(courses)) {
-      if (course.deadline == null) continue;
+      if (course.deadline == null || (id === 'icp' && terminalPhysiology.icp)) continue;
       if (recovered[id]) {
         if (pauseCriticalCourse(course, S.t, dtSec)) course.phase = null;
       } else {
@@ -3762,7 +3784,7 @@ function advanceCriticalCondition(S, dtSec) {
       }
     }
     const arrestSeconds = clamp(S.t - S.arrestStartedAt, 0, dtSec);
-    if (arrestPerfusionInadequate(S)) {
+    if (!arrestPerfusionAdequate) {
       if (S.arrestStablePerfusionSeconds + 1e-7 >= ARREST_STABLE_SECONDS) {
         S.arrestPerfusionRelapsedAt = S.t;
         note(S, 'arrest-perfusion-relapsed', '循环灌注再次下降，请立即复评中央脉搏和循环支持。', 'crit');
@@ -3778,11 +3800,12 @@ function advanceCriticalCondition(S, dtSec) {
       // 短暂改善只暂停计时，持续恢复灌注才重新获得完整抢救窗口。
       if (S.arrestStablePerfusionSeconds + 1e-7 >= ARREST_STABLE_SECONDS) S.arrestLowPerfusionSeconds = 0;
     }
-    return;
+    if (!terminalPhysiology.icp) return;
   }
 
   let current = null;
   for (const [id, limit, cause] of CRITICAL_CAUSES) {
+    if (inArrest && id !== 'icp') continue;
     let progress = rates[id] > 0 ? ins[id] / limit : 0;
     if (id === 'shock') progress = Math.max(progress, severeShock);
     if (id === 'liver') progress = S._liverMin / limit;
@@ -3816,8 +3839,9 @@ function advanceCriticalCondition(S, dtSec) {
     const reason = critical ? TERMINAL_CONDITIONS[id] : label;
     if (deadline != null && S.t + 1e-7 >= deadline) {
       const collapse = id === 'icp' ? ['shock', 'hypox', 'dysoxia'].find(key => terminalPhysiology[key]) : id;
-      if (collapse) triggerTerminalPea(S, collapse);
-      else endCase(S, 'death', reason, { underlyingCause: deathUnderlyingCause(S, id) });
+      const underlyingCause = deathUnderlyingCause(S, id);
+      if (!inArrest && collapse) triggerTerminalPea(S, collapse, underlyingCause ?? deathUnderlyingCause(S, collapse));
+      else endCase(S, 'death', reason, { underlyingCause });
       return;
     }
     if (!current || (deadline ?? Infinity) < (current.deadline ?? Infinity)) {
@@ -3828,15 +3852,14 @@ function advanceCriticalCondition(S, dtSec) {
   S.criticalCondition = current;
 }
 
-function triggerTerminalPea(S, mechanism) {
-  const cause = deathUnderlyingCause(S, mechanism);
+function triggerTerminalPea(S, mechanism, underlyingCause) {
   S.rhythm = 'pea';
   S.arrests = (S.arrests || 0) + 1;
   S.asystoleInsult = 0;
   S.roscMin = 0;
   if (!S.cprUnnecessary) stopCompressions(S);
   applyArrestPhysiology(S);
-  S.arrestUnderlyingCause = cause;
+  S.arrestUnderlyingCause = underlyingCause;
   S.arrestMechanism = TERMINAL_CONDITIONS[mechanism];
   note(S, 'pea', '监护出现缓慢有组织电活动，患者无反应且无正常呼吸，请立即检查中央脉搏。', 'crit', true);
 }
@@ -3902,19 +3925,22 @@ function finishDefibrillation(S) {
   const previousRhythm = S.rhythm;
   S.cEff = effectiveContractility(S);
   const strokeVolume = nativeStrokeVolume(S, cardiacPreload(S), 96);
-  if (arrestMyocardialInjury(S) > 0 && strokeVolume < ARREST_RECOVERY_STROKE_VOLUME) {
+  if (strokeVolume < ARREST_RECOVERY_STROKE_VOLUME) {
     S.rhythm = 'pea';
     S.asystoleInsult = 0;
     S.roscMin = 0;
     applyArrestPhysiology(S);
-    S.arrestMechanism ??= '心肌收缩严重受损';
-    note(S, 'pea', '电除颤 200 J → 出现有组织电活动，仍无中央脉搏，请继续按压并处理可逆病因。', 'crit');
+    if (S.criticalCourses?.shock?.deadline != null && S.vol < 3.2 && S.bleedRate > 0 && !S.bleedStopped) {
+      S.arrestUnderlyingCause = '失血性休克';
+    }
+    S.arrestMechanism ??= '自主每搏输出严重不足';
+    note(S, 'pea', `电除颤 ${S.defibEnergy} J → 出现有组织电活动，仍无中央脉搏，请${arrestSupportPrompt(S)}并处理可逆病因。`, 'crit');
     return;
   }
   restoreSinusRhythm(S, strokeVolume);
   const result = previousRhythm === 'pulseless_vt'
     ? '恢复自主循环，请复评中央脉搏及血压。' : '恢复窦性心律';
-  S.log.push(['操作', `电除颤 200 J → ${result}`, 'good']);
+  S.log.push(['操作', `电除颤 ${S.defibEnergy} J → ${result}`, 'good']);
 }
 
 function triggerPulselessVt(S) {
@@ -3929,9 +3955,10 @@ function evaluateNonShockableArrest(S, dtMin, nativeSv, epinephrine) {
   /* 游戏复苏模型：按压延缓损伤，充分氧输送和静推肾上腺素生效后，
      可逆因素缓解才能恢复自主循环。阈值与时间尺度属于模拟规则。 */
   const supported = S.co >= 0.8 && S.map >= 20 && S.do2 >= 0.30 * S.do2Crit;
-  const adequateEcpr = circuitFlowVA(S) >= ECPR_FLOW && S.map >= 45 && S.do2 >= 0.80 * S.do2Crit;
+  const deficit = arrestPerfusionDeficit(S);
   const prior = S.asystoleInsult ?? Math.max(0, (S.t - (S.asystoleAt ?? S.arrestStartedAt)) / 60 - dtMin);
-  S.asystoleInsult = prior + dtMin * (adequateEcpr ? 0 : supported ? 0.25 : 1);
+  S.asystoleInsult = deficit > 0 ? prior + dtMin * deficit * (supported ? 0.25 : 1)
+    : prior * Math.exp(-ARREST_MYOCARDIAL_RECOVERY_RATE * dtMin);
   const potassiumStable = S.k >= 2.6 && (S.k <= 7.4 || S.t < S.caProtectUntil);
   const reversibleFactorsControlled = potassiumStable && nativeSv >= ARREST_RECOVERY_STROKE_VOLUME && S.sao2 >= 0.85
       && S.ph >= 6.9 && S.temp >= 32 && (S.tensionPTX || 0) <= 0.20
@@ -4915,7 +4942,7 @@ function finalScore(S) {
 }
 
 const API = {
-  MENTOR_DEDUCTION_POINTS, hasPulse, isArrest,
+  MENTOR_DEDUCTION_POINTS, hasPulse, isArrest, DEFIB_ENERGIES, setDefibEnergy,
   setIdentity(p) { IDENTITY = p || null; }, CASES, DRUGS, ACTIONS, TESTS, DELIVERY_DURATION, create, restorePatient, tick, give, acetaminophenExposure, setEnv, finalScore, scoreBreakdown, bp, snapshot,
               orderMedication, accessState, accessOptions, startAccess, accessRemaining,
               REALISM_BONUS, ventilatorSettings, setVentilatorSettings, setVentilatorFlow, oxygenSettings, setOxygenFlow,

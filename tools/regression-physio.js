@@ -1911,7 +1911,12 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
   assert.equal(mixedFailure.death, null);
   assert.equal(mixedFailure.rhythm, 'pea');
   assert.equal(mixedFailure.arrestStartedAt, mixedFailure.t);
-  assert.equal(mixedFailure.arrestUnderlyingCause, '低血容量性休克');
+  assert.equal(mixedFailure.arrestMechanism, '循环衰竭（持续严重低灌注）');
+  assert.equal(mixedFailure.arrestUnderlyingCause, '颅内血肿');
+  advance(mixedFailure, 300);
+  assert.equal(mixedFailure.death?.reason, '心脏骤停，复苏失败');
+  assert.equal(mixedFailure.death.mechanism, '循环衰竭（持续严重低灌注）');
+  assert.equal(mixedFailure.death.underlyingCause, '颅内血肿');
 }
 
 {
@@ -1954,7 +1959,7 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
     } finally { Math.random = random; }
     if (E.hasPulse(shockOnly)) conversions++;
   }
-  assert.ok(conversions >= 2);
+  assert.equal(conversions, 0, '失血尚未纠正，自主搏量不足以恢复脉搏');
   assert.ok(shockOnly.events.some(event => event.id === 'pea'));
   assert.equal(shockOnly.death?.underlyingCause, '失血性休克');
 
@@ -1985,10 +1990,16 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
         E.ACTIONS.defib.apply(treated);
       } finally { Math.random = random; }
     }
-    advance(treated, 1000);
+    if (afterVf && treated.rhythm === 'pea') {
+      assert.ok(E.orderMedication(treated, 'prbc', 4, '输血').ok);
+      assert.ok(E.orderMedication(treated, 'nacl', 1000).ok);
+      advance(treated, 1300);
+      assert.ok(E.give(treated, 'epi', 1, '静推') > 0);
+    }
+    advance(treated, afterVf ? 1550 : 1000);
     if (afterVf) {
       assert.ok(E.advancedDeviceAction(treated, 'vaEcmo', false).ok);
-      advance(treated, 1200);
+      advance(treated, 1750);
     }
     assert.equal(treated.arrests, afterVf ? 1 : 0);
     assert.equal(treated.ventricularEctopy, false);

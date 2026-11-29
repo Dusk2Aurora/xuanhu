@@ -312,6 +312,14 @@ async function main() {
     assert.equal(await page.locator('#sheet.on details[data-action-group][open]').count(), 0);
     await page.locator('#sheet.on [data-action-group="resuscitation"] > summary').click();
     await choose('电除颤');
+    assert.equal(await rows.getByRole('button', { name: '200 J', pressed: true }).count(), 1);
+    await choose('150 J');
+    assert.equal(await rows.getByRole('button', { name: '150 J', pressed: true }).count(), 1);
+    assert.equal(await page.evaluate(() => {
+      const { S, E } = window.__LIFE_GAME;
+      return E.finalScore(S);
+    }), scoreBefore);
+    await choose('执行电除颤 · 150 J');
     assert.match(await page.locator('#toast').innerText(), /扣 5 分/);
     assert.deepEqual(await page.evaluate(() => {
       const { S, E } = window.__LIFE_GAME;
@@ -320,7 +328,7 @@ async function main() {
     await close();
     await page.locator('#btnMenu').click();
     await choose('查看操作日志');
-    assert.match(await page.locator('#dKv').innerText(), /误用非同步电击.*扣 5 分/);
+    assert.match(await page.locator('#dKv').innerText(), /误用非同步电击 150 J.*扣 5 分/);
     await page.evaluate(() => {
       const { S, E } = window.__LIFE_GAME;
       E.endCase(S, 'death', '测试结局');

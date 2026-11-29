@@ -11,6 +11,50 @@ const bed = (init, tags) => E.create(scenario(init, tags), identity);
 const act = (S, id, enable = true) => assert.deepEqual(E.advancedDeviceAction(S, id, enable), { ok: true });
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-7, `${actual} ≈ ${expected}`);
 
+// 低于 3 L/min 的 VA 回路仍可在个体床位提供充分灌注。
+{
+  const S = bed({ rhythm: 'pea', vol: 3.45 });
+  act(S, 'vaEcmo');
+  for (let i = 0; i < 5100; i++) E.tick(S, 0.2);
+  assert.ok(S.co < 3 && S.map >= 45 && S.do2 >= S.do2Crit);
+  assert.ok(S.asystoleInsult < 0.1 && S.arrestMyocardialBurden === 0);
+  assert.ok(E.give(S, 'epi', 1, '静推') > 0);
+  run(S, 90);
+  assert.equal(S.rhythm, 'sinus');
+}
+
+{
+  const draw = Math.random;
+  try {
+    const weak = bed({ rhythm: 'vf', contractility: 0.1 });
+    act(weak, 'vaEcmo');
+    Math.random = () => 0;
+    E.ACTIONS.defib.apply(weak);
+    assert.equal(weak.arrestMyocardialBurden, 0);
+    assert.equal(weak.rhythm, 'pea');
+    assert.match(weak.events.at(-1).text ?? weak.log.at(-1)[1], /维持 VA-ECMO/);
+
+    for (const joules of E.DEFIB_ENERGIES) {
+      const S = bed({ rhythm: 'pulseless_vt' });
+      act(S, 'vaEcmo');
+      assert.equal(S.defibEnergy, 200);
+      assert.ok(E.setDefibEnergy(S, joules));
+      assert.equal(E.setDefibEnergy(S, 333), false);
+      assert.equal(roundTrip(S).defibEnergy, joules);
+      Math.random = () => 0.99;
+      E.ACTIONS.defib.apply(S);
+      assert.ok(S.log.at(-1)[1].includes(joules + ' J'));
+      assert.equal(E.hasPulse(S), joules === 200);
+      if (!E.hasPulse(S)) {
+        assert.match(S.log.at(-1)[1], /维持 VA-ECMO/);
+        E.setDefibEnergy(S, 200);
+        E.ACTIONS.defib.apply(S);
+        assert.match(S.log.at(-1)[1], /重新充电/);
+      }
+    }
+  } finally { Math.random = draw; }
+}
+
 function run(S, seconds) {
   for (let i = 0; i < seconds; i++) E.tick(S, 1);
   assert.equal(S.death, null);

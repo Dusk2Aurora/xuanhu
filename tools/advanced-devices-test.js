@@ -563,6 +563,52 @@ function roundTrip(S) {
 }
 
 {
+  const stopped = bed({ cl: 118 }, ['aki']);
+  const ongoing = bed({ cl: 118 }, ['aki']);
+  for (const S of [stopped, ongoing]) {
+    E.ACTIONS.dialysis.apply(S);
+    S.cost += E.ACTIONS.dialysis.cost;
+    E.tick(S, 60);
+  }
+  const scheduledEnd = stopped.dialysisUntil;
+  const stoppedAt = stopped.t;
+  assert.equal(E.stopDialysis(stopped), true);
+  assert.equal(stopped.dialysisUntil, stoppedAt);
+  assert.equal(stopped.cost, 1800);
+  const entry = stopped.log.at(-1);
+  assert.match(entry[1], /血液透析已提前终止.*复查电解质、酸碱及肾功能.*血钾反跳/);
+  assert.equal(entry[3], stoppedAt);
+  assert.equal(E.stopDialysis(stopped), false);
+  assert.equal(stopped.log.at(-1), entry);
+
+  const loaded = roundTrip(stopped);
+  assert.equal(loaded.dialysisUntil, stoppedAt);
+  assert.equal(E.dialysisStartBlocker(loaded), '');
+  const review = E.dischargeCheck(loaded);
+  assert.match(review.reasons.join('；'), /透析后需连续留观 30/);
+  assert.equal(review.observationEndsAt, stoppedAt + 30 * 60);
+  const chloride = loaded.cl;
+  E.tick(loaded, 60);
+  E.tick(ongoing, 60);
+  close(loaded.cl, chloride);
+  assert.ok(ongoing.cl < loaded.cl);
+  assert.equal(E.dischargeCheck(loaded).observationEndsAt, stoppedAt + 30 * 60);
+  while (loaded.t < scheduledEnd) E.tick(loaded, 60);
+  assert.equal(loaded.log.filter(([, message]) => message.includes('血液透析已结束')).length, 0);
+  act(loaded, 'crrt');
+
+  const immediate = bed({}, ['aki']);
+  E.ACTIONS.dialysis.apply(immediate);
+  assert.equal(E.stopDialysis(immediate), true);
+  assert.match(E.dischargeCheck(roundTrip(immediate)).reasons.join('；'), /透析后需连续留观 30/);
+
+  const other = bed();
+  E.ACTIONS.dialysis.apply(other);
+  assert.equal(E.stopDialysis(other), true);
+  assert.equal(E.dischargeCheck(other).observationEndsAt, null);
+}
+
+{
   const S = bed({ renalFactor: 0.2, cr: 310, k: 4.5, hco3: 19, kProd: 0.16 });
   act(S, 'crrt');
   act(S, 'crrt', 'trial');

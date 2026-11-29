@@ -223,6 +223,19 @@ async function main() {
     await page.waitForFunction(() => document.querySelector('#sheetTitle').dataset.tpeActive === 'false');
     assert.ok(await dialysis.isEnabled());
 
+    await dialysis.click();
+    const plannedEnd = await page.evaluate(() => window.__LIFE_GAME.S.dialysisUntil);
+    await dialysis.click();
+    await choose('继续透析');
+    assert.equal(await page.evaluate(() => window.__LIFE_GAME.S.dialysisUntil), plannedEnd);
+    await dialysis.click();
+    await choose('确认提前终止');
+    assert.equal(await page.evaluate(() => {
+      const { S } = window.__LIFE_GAME;
+      return S.dialysisUntil <= S.t && S.dialysisUntil >= 0;
+    }), true);
+    assert.doesNotMatch(await dialysis.innerText(), /提前终止/);
+
     assert.deepEqual(errors, []);
     console.log('高级设备试撤、暂停、恢复与停机，以及 ECMO 和血浆置换报价、跨床读档通过');
   } finally { await browser.close(); }

@@ -1958,6 +1958,17 @@ function dialysisStartBlocker(S) {
   return '';
 }
 
+function stopDialysis(S) {
+  if (!accessOpen(S) || !(S.dialysisUntil > S.t)) return false;
+  S.dialysisUntil = S.t;
+  if (needsRenalObservation(S)) {
+    S.akiObservation = null;
+    trackAkiObservation(S);
+  }
+  S.log.push([fmt(S.t), '血液透析已提前终止，需复查电解质、酸碱及肾功能，观察血钾反跳', 'info', S.t, null, true]);
+  return true;
+}
+
 function tpeResumeBlocker(S) {
   if (!accessOpen(S)) return '本例已结束';
   if (!S.advancedCare?.tpe?.trial) return '当前没有暂停的血浆置换';
@@ -3985,8 +3996,8 @@ function assessAkiDischarge(S, add, observationDeadlines) {
   const since = Math.max(samples[0]?.t ?? S.t, Math.min(standardSince, mildSince));
   const endsAt = since + AKI_OBSERVATION;
   if ((spontaneous >= AKI_URINE_TARGET || canObserveMild) && S.t < endsAt - 1e-7) {
-    const phase = S.advancedCare?.crrt?.stoppedAt != null ? 'CRRT 撤除后'
-      : S.dialysisUntil > 0 ? '透析后' : S.tags?.includes('aki') ? '急性肾损伤' : '肾功能';
+    const phase = S.advancedCare?.crrt?.stoppedAt === dialysisStoppedAt ? 'CRRT 撤除后'
+      : S.dialysisUntil >= 0 ? '透析后' : S.tags?.includes('aki') ? '急性肾损伤' : '肾功能';
     const remaining = observationTime(Math.ceil(endsAt - S.t - 1e-7));
     add(`${phase}需连续留观 ${minutes} 个模拟分钟，还需 ${remaining}，复评自身尿量与肌酐趋势`, false);
     observationDeadlines.push(endsAt);
@@ -4606,7 +4617,7 @@ const API = {
               orderMedication, accessState, accessOptions, startAccess, accessRemaining,
               REALISM_BONUS, ventilatorSettings, setVentilatorSettings, setVentilatorFlow, oxygenSettings, setOxygenFlow,
               ADVANCED_DEVICES: ADVANCED.DEVICES, advancedDevice, advancedDeviceAction, advancedDeviceReadings, ttmStartBlocker, vaEcmoReadings,
-              tpeStartBlocker: ADVANCED.tpeStartBlocker, tpeResumeBlocker, dialysisStartBlocker,
+              tpeStartBlocker: ADVANCED.tpeStartBlocker, tpeResumeBlocker, dialysisStartBlocker, stopDialysis,
               getTpeStatus: S => advancedDevice(S, 'tpe'), startTpe: S => advancedDeviceAction(S, 'tpe', true),
               pauseTpe: S => advancedDeviceAction(S, 'tpe', 'trial'), resumeTpe: S => advancedDeviceAction(S, 'tpe', 'restore'),
               stopTpe: S => advancedDeviceAction(S, 'tpe', false),

@@ -125,8 +125,80 @@ async function main() {
     await choose('物理降温');
     assert.equal(await page.evaluate(() => !!window.__LIFE_GAME.S.env.cooling), true);
     assert.equal(await page.evaluate(() => window.__LIFE_GAME.S.deviceSetupCost || 0), 0);
+
+    await page.locator('#sheetClose').click();
+    const liverBed = await page.evaluate(() => {
+      const game = window.__LIFE_GAME;
+      const spec = window.CASEGEN.generate(2, 43, ['liverFailure']);
+      game.startCase({ ...spec, prehospitalAccess: { type: 'piv' } }, true);
+      return game.activeIdx;
+    });
+    await page.locator('#admissionIntro').click();
+    const openTpe = async () => {
+      await open();
+      await sheet.getByRole('button', { name: /^治疗性血浆置换/ }).click();
+    };
+    const startTpe = sheet.getByRole('button', { name: /^确认启动血浆置换/ });
+    const tpeProgress = sheet.locator('#tpeProgress');
+    const tpeState = () => page.evaluate(() => {
+      const { S, E } = window.__LIFE_GAME;
+      return { cost: S.deviceCost || 0, ...E.getTpeStatus(S) };
+    });
+    await openTpe();
+    assert.match(await sheet.innerText(), /12000\.00/);
+    assert.ok(await startTpe.isDisabled());
+    await choose('超声引导中心静脉置管');
+    await choose('确认更换');
+    await page.locator('#accessProgress').waitFor();
+    await page.evaluate(() => {
+      const { S, E } = window.__LIFE_GAME;
+      E.tick(S, E.accessRemaining(S));
+    });
+    await startTpe.waitFor();
+    assert.ok(await startTpe.isEnabled());
+    assert.equal((await tpeState()).cost, 0);
+    await startTpe.click();
+    assert.equal((await tpeState()).status, 'running');
+    assert.equal((await tpeState()).cost, 12000);
+    assert.match(await sheet.locator('#tpeBedside').innerText(), /置换前.*GCS.*MAP/);
+    assert.equal(await tpeProgress.getAttribute('max'), '14400');
+    await page.evaluate(() => {
+      const { S, E } = window.__LIFE_GAME;
+      E.tick(S, 120);
+    });
+    await page.waitForFunction(() => document.getElementById('tpeProgress').value >= 120);
+    await choose('暂停血浆置换');
+    assert.match(await sheet.locator('#tpeProgressText').innerText(), /已暂停/);
+    const pausedTpe = await tpeState();
+    await page.locator('#sheetClose').click();
+    await page.evaluate(() => {
+      const game = window.__LIFE_GAME;
+      const other = game.beds.find(({ S }) => S !== game.S).S;
+      game.switchBed(other);
+    });
+    await openTpe();
+    assert.equal((await tpeState()).status, 'idle');
+    assert.ok(await startTpe.isDisabled());
+    await page.locator('#sheetClose').click();
+    await page.evaluate(index => {
+      const game = window.__LIFE_GAME;
+      game.switchBed(game.beds[index].S);
+    }, liverBed);
+    await page.reload();
+    await enterWard(page);
+    await openTpe();
+    assert.deepEqual(await tpeState(), pausedTpe);
+    await choose('继续血浆置换');
+    assert.equal((await tpeState()).status, 'running');
+    await choose('确认提前结束');
+    assert.match(await sheet.locator('#tpeProgressText').innerText(), /已提前结束/);
+    assert.equal((await tpeState()).cost, 12000);
+    assert.match(await sheet.locator('#tpeBedside').innerText(), /结束时.*GCS.*MAP/);
+    await choose('确认启动新疗程');
+    assert.equal((await tpeState()).cost, 24000);
+
     assert.deepEqual(errors, []);
-    console.log('六类设备试撤、恢复与停机，以及 ECMO 报价、同床互斥和跨床读档通过');
+    console.log('高级设备试撤、暂停、恢复与停机，以及 ECMO 和血浆置换报价、跨床读档通过');
   } finally { await browser.close(); }
 }
 

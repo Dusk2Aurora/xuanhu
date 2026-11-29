@@ -428,7 +428,9 @@ function renderStates() {
     if (s.glu < 3.9) out.push('低血糖');
   }
   for (const [id, device] of Object.entries(E.ADVANCED_DEVICES)) {
-    if (E.advancedDevice(S, id).active) out.push(device.name + '运行中');
+    const state = E.advancedDevice(S, id);
+    if (id === 'tpe' && state.status === 'paused') out.push(device.name + '已暂停');
+    else if (state.active) out.push(device.name + '运行中');
   }
   if (PE_INTERVENTION.active(S)) out.push('肺动脉导管取栓中');
   if (s.spo2 != null && s.spo2 < 92) out.push('低氧血症');
@@ -1489,7 +1491,9 @@ function openAdvancedCare(patient) {
   for (const [id, device] of Object.entries(E.ADVANCED_DEVICES)) {
     const state = E.advancedDevice(patient, id);
     if (id === 'aorticBypass' && !E.aorticBypassIndicated(patient) && state.startedAt == null) continue;
-    rows.push({ n: device.name, tag: state.trial ? '试撤中' : state.active ? '本床运行中' : id === 'ttm' ? '复苏后控温评估' : '可启用',
+    const tag = id === 'tpe' ? `<span data-tpe-status>${TPE_STATUS[state.status]}</span>`
+      : state.trial ? '试撤中' : state.active ? '本床运行中' : id === 'ttm' ? '复苏后控温评估' : '可启用';
+    rows.push({ n: device.name, tag,
       amt: '查看', run: () => openDeviceOrder(patient, id) });
   }
   for (const id of ['aortic_replacement', 'tevar']) {
@@ -1554,6 +1558,7 @@ function refreshAorticOrder(patient) {
 }
 
 function openDeviceOrder(patient, id) {
+  if (id === 'tpe') { openTpeOrder(patient); return; }
   const device = E.ADVANCED_DEVICES[id];
   const { active, phase, trial } = E.advancedDevice(patient, id);
   const thermal = id === 'ttm' || id === 'aorticBypass';
@@ -1645,6 +1650,104 @@ function refreshDeviceOrder(patient) {
   if (el.textContent !== text) el.textContent = text;
 }
 
+const TPE_STATUS = Object.freeze({
+  idle: '尚未启动', running: '置换进行中', paused: '已暂停', completed: '已完成', stopped: '已提前结束',
+});
+
+function openTpeOrder(patient) {
+  if (!isCurrentPatient(patient)) return;
+  const device = E.ADVANCED_DEVICES.tpe;
+  const state = E.advancedDevice(patient, 'tpe');
+  const access = E.accessState(patient);
+  const back = () => openTpeOrder(patient);
+  const estimate = state.active ? null : estimateSelfPay(patient, device.startCost, device.coverage);
+  const fee = (state.active ? '本疗程已计费 ' : '单次费用 ') + money(device.startCost);
+  const action = (n, tag, amt, enable, disabled = false) => ({ n, tag: escapeHtml(tag), amt, disabled, run: () => {
+    if (!hasCurrentWard()) return;
+    const result = E.advancedDeviceAction(patient, 'tpe', enable);
+    if (!result.ok) {
+      toast(escapeHtml(result.reason || '请复核当前置换状态'), true);
+      back();
+      return;
+    }
+    checkBudget(patient);
+    window.SOUND?.click();
+    saveGame();
+    renderAll();
+    back();
+  } });
+  const rows = [
+    { sec: '肝损伤持续进展，凝血异常伴意识或循环恶化时，可在病因治疗和支持期间评估置换。置换逐步补充凝血因子，需监测血压、意识和离子钙，并复查肝损伤与凝血趋势。' },
+    { sec: `每床同时一疗程 · 累计运行 ${device.durationSeconds / 60} 模拟分钟后自动结束 · 需专用中心静脉通路，与普通血透及 CRRT 互斥` },
+    { sec: `${fee} · ${escapeHtml(LIFE_FINANCE.coverageLabel(device.coverage))}${estimate == null ? '' : ' · 预计新增自付 ' + money(estimate)}` },
+    { sec: `<progress id="tpeProgress" class="infusion-progress" max="${device.durationSeconds}" value="0" aria-label="血浆置换净运行进度"></progress><span id="tpeProgressText"></span>` },
+    { sec: '<span id="tpeBedside"></span>' },
+    { sec: '<span id="tpeLabs"></span>' },
+  ];
+  if ((!state.active || state.status === 'paused') && !access.lines.some(line => line.type === 'cvc')) {
+    const central = E.accessOptions(patient).find(option => option.type === 'cvc');
+    rows.push(accessOptionRow(patient, central, back));
+  }
+  if (!state.active) {
+    const label = state.status === 'idle' ? '确认启动血浆置换' : '确认启动新疗程';
+    rows.push(action(label, state.reason || '开始本床疗程', money(device.startCost), true, !state.canStart));
+  }
+  if (state.canPause) rows.push(action('暂停血浆置换', '保留净运行进度', '暂停', 'trial'));
+  if (state.status === 'paused') rows.push(action('继续血浆置换', state.reason || '沿用进度和本次费用', '继续', 'restore', !state.canResume));
+  if (state.canStop) rows.push(action('确认提前结束', '结束本床疗程', '结束', false));
+  if (isEDIntake(patient)) rows.push({ n: '意识与抽搐评估', tag: '记录本次查体', amt: '查体', run: () => performExam(patient, 'neuro') });
+  rows.push({ n: '查看本床报告', tag: '复阅采样时间和此前结果', amt: '查看', run: openReports });
+  if (state.startedAt != null) rows.push({ n: '操作日志', tag: '查看各次置换回执', amt: '查看', run: () => openOperationLog(patient) });
+  rows.push({ n: '返回高级设备与介入', tag: '', amt: '返回', run: () => openAdvancedCare(patient) });
+  openSheet(device.name, `床位 ${activeIdx + 1} · ${patient.patient.name}`, rows, patient);
+  Object.assign($('#sheetTitle').dataset, { view: 'tpe', ...tpePanelState(state, access) });
+  refreshTpeOrder(patient);
+}
+
+function tpePanelState(state, access) {
+  return { tpeStatus: state.status, tpeReason: state.reason || '', tpeAccess: access.attempt?.id ?? '',
+    tpeCentral: String(access.lines.some(line => line.type === 'cvc')) };
+}
+
+function tpeLabReadings(known, state) {
+  const fields = [['inr', 'INR', ''], ['coag', '凝血指数', ''], ['hepato', '肝损伤指数', ''], ['ca', '离子钙', ' mmol/L']];
+  const recent = fields.map(([field, label, unit]) => {
+    const result = known[field];
+    if (!result) return `${label} 待查`;
+    const time = Number.isFinite(result.sampledAt) ? `采样 ${caseTime(result.sampledAt)}` : '采样时间未记录';
+    const phase = !Number.isFinite(result.sampledAt) || state.startedAt == null || result.sampledAt === state.startedAt ? ''
+      : result.sampledAt < state.startedAt ? '置换前 '
+      : state.stoppedAt == null || result.sampledAt < state.stoppedAt ? '置换期间 ' : '结束后 ';
+    return `${label} ${result.value}${unit}（${phase}${time}）`;
+  });
+  return '最近已回报 · ' + recent.join(' · ');
+}
+
+function refreshTpeOrder(patient) {
+  const state = E.advancedDevice(patient, 'tpe');
+  const panel = $('#sheetTitle').dataset;
+  const next = tpePanelState(state, E.accessState(patient));
+  if (Object.entries(next).some(([key, value]) => panel[key] !== String(value))) { openTpeOrder(patient); return; }
+  const progress = $('#tpeProgress');
+  const elapsed = Math.min(progress.max, Math.floor(state.seconds));
+  if (progress.value !== elapsed) progress.value = elapsed;
+  const status = `${TPE_STATUS[state.status]} · 净运行 ${infusionDuration(elapsed)} / ${progress.max / 60} 分` +
+    (state.status === 'stopped' ? '' : ' · 剩余 ' + infusionDuration(progress.max - elapsed));
+  const bedside = (label, { t, gcs, map }) => `${label} ${caseTime(t)} · GCS ${gcs ?? '待查'} · MAP ${Math.round(map)} mmHg`;
+  const known = E.knownResults(patient);
+  const monitor = E.snapshot(patient);
+  const measured = isEDIntake(patient) ? edReading(patient, known, 'gcs') : { value: monitor.gcs, sampledAt: patient.t, kind: 'exam' };
+  const observation = measured ? `GCS ${measured.value}（${edSampleText(measured)}）` : 'GCS 待查';
+  const readings = [
+    state.baseline && bedside('置换前', state.baseline),
+    state.endReadings ? bedside('结束时', state.endReadings) : `床旁监护 · MAP ${Math.round(monitor.map)} mmHg · ${observation}`,
+  ].filter(Boolean).join(' ｜ ');
+  for (const [id, value] of [['tpeProgressText', status], ['tpeBedside', readings], ['tpeLabs', tpeLabReadings(known, state)]]) {
+    const el = $('#' + id);
+    if (el.textContent !== value) el.textContent = value;
+  }
+}
+
 function openThrombectomy(patient) {
   const procedure = PE_INTERVENTION;
   const rows = [
@@ -1712,6 +1815,10 @@ function actionRows(patient) {
       n: a.name, tag: '进行中 · 预计 ' + caseTime(patient.dialysisUntil) + ' 结束', amt: '查看',
       run: () => performAction(id, a),
     };
+    if (id === 'dialysis') {
+      const reason = E.dialysisStartBlocker(patient);
+      if (reason) return { n: a.name, tag: escapeHtml(reason), amt: '—', disabled: true };
+    }
     if (id === 'intubate' && patient.vent) {
       const settings = E.ventilatorSettings(patient);
       return { n: '呼吸机设置',
@@ -1736,7 +1843,7 @@ function actionRows(patient) {
       run: () => performAction('check_pulse', E.ACTIONS.check_pulse) },
     { n: '血管通路', tag: accessSummaryTag(patient), amt: '查看',
       run: () => openRoutineAccess(patient) },
-    { n: '高级设备与介入', tag: '中心静脉置管 · 生命支持 · 亚低温 · 血管手术', amt: '查看', run: () => openAdvancedCare(patient) },
+    { n: '高级设备与介入', tag: '中心静脉置管 · 生命支持 · 血浆置换 · 亚低温 · 血管手术', amt: '查看', run: () => openAdvancedCare(patient) },
     { n: '体温处置', tag: '高热 / 热射病物理降温 · 被动保暖', amt: '查看', run: () => openTemperatureSheet(patient) }, ...actions];
 }
 
@@ -2634,7 +2741,13 @@ function renderHUD() {
       if (accessTag.textContent !== summary) accessTag.textContent = summary;
     }
     if (panel.view === 'device') refreshDeviceOrder(S);
+    if (panel.view === 'tpe') refreshTpeOrder(S);
     if (panel.view === 'aortic-order') refreshAorticOrder(S);
+    const tpeStatus = $('#sheetList [data-tpe-status]');
+    if (tpeStatus) {
+      const label = TPE_STATUS[E.advancedDevice(S, 'tpe').status];
+      if (tpeStatus.textContent !== label) tpeStatus.textContent = label;
+    }
     if (panel.view === 'advanced-care' && (panel.bypass !== String(E.aorticBypassIndicated(S)) ||
         panel.accessAttempt !== (E.accessState(S).attempt?.id ?? ''))) openAdvancedCare(S);
     if (panel.view === 'thrombectomy' && (panel.active !== String(PE_INTERVENTION.active(S)) ||
@@ -4832,7 +4945,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
-  { v: '1.59.6', notes: ['乙肝相关肝衰分别模拟病因、灌注和脑病；输浆暂时补充凝血因子。普通血透按碱缺口补碱。'] },
+  { v: '1.59.6', notes: ['高级设备新增治疗性血浆置换，重症肝衰可经中心静脉通路启动，按疗程收费。', '修正肝衰先改善后突然恶化的病程。乳果糖缓解脑病，供体凝血因子的暂时作用会标在报告上。', '普通血透按碱缺口补碱，避免连续透析时碳酸氢根持续升高。'] },
   { v: '1.59.5', notes: ['阿莫西林、哌拉西林他唑巴坦的用药卡可开青霉素皮试。观察进度与报告按床位保存。'] },
   { v: '1.59.4', notes: ['失败结算后可重开同一病例。输注记录中，血制品已输量显示两位小数，液体按整毫升显示。'] },
   { v: '1.59.3', notes: ['床旁心电图和十二导联报告新增低钾、心包积液压塞和地高辛负荷相关表现，可随治疗复查变化。'] },

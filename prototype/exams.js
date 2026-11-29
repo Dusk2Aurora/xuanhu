@@ -289,6 +289,9 @@ function labRows(type, sample, fields = TESTS[type].fields) {
     if (Number.isFinite(sample.fio2)) rows.unshift(row('采样时 FiO₂', rounded(sample.fio2 * 100) + '%'));
     if (sample.oxygenModelVersion == null) rows.push(row('氧合模型', '旧版存档结果，可复查血气'));
   }
+  if ((type === 'liver' || type === 'coag') && sample.plasmaFactorSupport >= 0.005) {
+    rows.push(row('输浆影响', '采样时供体凝血因子仍在起效。评估肝功能恢复时，请结合肝损伤趋势。'));
+  }
   return rows;
 }
 
@@ -376,6 +379,10 @@ function advanceTroponin(S, minutes) {
 }
 
 function targetedSample(S, type, sample, E) {
+  if (type === 'coag' || type === 'liver') {
+    sample.coag = rounded(E.coagulation(S), 2);
+    sample.plasmaFactorSupport = S.plasmaFactorSupport || 0;
+  }
   switch (type) {
     case 'penicillin_skin': {
       const positive = (S.traits || []).some(trait => trait.id === 'pcn_allergy');
@@ -392,7 +399,6 @@ function targetedSample(S, type, sample, E) {
     case 'coag': {
       const fibrinogen = S.fibrinogen ?? 2.6;
       const antiXa = E.heparinActivity(S) * 1.4;
-      sample.coag = rounded(E.coagulation(S), 2);
       const uncorrectedInjury = Math.max(0, (S.hepatotox || 0) - (S.plasmaFactorSupport || 0) / 0.78);
       sample.inr = rounded(1 + 4.8 * (root.SUBSTANCES?.warfarinEffect(S) || 0) + 2 * uncorrectedInjury, 2);
       sample.thrombinTime = rounded(17 + 81 * (S.dabigatranLoad || 0) + 9 * Math.max(0, 1.7 - fibrinogen), 1);
@@ -406,9 +412,7 @@ function targetedSample(S, type, sample, E) {
       return rows;
     }
     case 'liver':
-      sample.coag = rounded(E.coagulation(S), 2);
-      return [...labRows(type, sample), ...(S.plasmaFactorSupport >= 0.005
-        ? [row('输浆影响', '本次凝血读数含输入的凝血因子，请结合肝损伤趋势复评。')] : [])];
+      return labRows(type, sample);
     case 'digoxin_level':
       sample.digoxinLevel = rounded(6.1 * (S.digoxinLoad || 0), 2);
       return [...labRows(type, sample), row('检测范围', '结果为模拟游离浓度。Fab 治疗后的总地高辛可能受结合物影响。')];

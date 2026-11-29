@@ -12,6 +12,9 @@ const DEVICES = Object.freeze({
   crrt: Object.freeze({ name: 'CRRT', startCost: 3500, hourlyCost: 450, coverage: 'partial',
     trialDescription: '暂停溶质清除和超滤',
     description: '连续肾脏替代治疗，逐步清除溶质并纠正高钾、代谢性酸中毒和容量过多。' }),
+  tpe: Object.freeze({ name: '治疗性血浆置换（TPE）', startCost: 12000, hourlyCost: 0, coverage: 'partial',
+    durationSeconds: 4 * 3600, trialDescription: '暂停血浆置换与疗程计时，保留已完成的部分',
+    description: '严重急性肝衰竭的短期支持。置换时逐步补充供体凝血因子，并暂时减轻肝性脑病和循环负担。疗程中应复查凝血、意识、灌注和离子钙。' }),
   eeg: Object.freeze({ name: '持续脑电监测', startCost: 600, hourlyCost: 120, coverage: 'partial',
     trialDescription: '暂停脑电采集',
     description: '连续观察脑电背景和发作样活动，为复评意识障碍和识别隐匿发作提供线索。' }),
@@ -23,7 +26,7 @@ const DEVICES = Object.freeze({
     description: '用于需要处理主动脉弓的 A 型夹层。手术团队准备体外循环和脑保护，待模拟术前温度及灌注稳定后开始修复，术后受控复温。' }),
 });
 const DEVICE_IDS = Object.keys(DEVICES);
-const SUPPORT_IDS = ['vaEcmo', 'vvEcmo', 'crrt', 'ttm', 'aorticBypass'];
+const SUPPORT_IDS = ['vaEcmo', 'vvEcmo', 'crrt', 'tpe', 'ttm', 'aorticBypass'];
 const EMPTY = Object.freeze({ active: false, startedAt: null, stoppedAt: null, seconds: 0, cost: 0 });
 const ECMO_TRIAL_SUPPORT = 0.35;
 const REWARM_TARGET = 36.5;
@@ -58,7 +61,39 @@ function status(S, id) {
   const { active, startedAt, stoppedAt, seconds, cost } = session;
   return { active, startedAt, stoppedAt, seconds, cost,
     ...(session.trial ? { trial: { ...session.trial } } : {}),
+    ...(id === 'tpe' ? { baseline: session.baseline && { ...session.baseline },
+      endReadings: session.endReadings && { ...session.endReadings } } : {}),
     ...(Object.hasOwn(TEMPERATURE_PROFILES, id) ? { phase: session.phase, target: session.target } : {}) };
+}
+
+function tpeAccessBlocker(S) {
+  if (active(S, 'crrt')) return '请先停止 CRRT，释放中心静脉通路';
+  if (S.dialysisUntil > S.t) return '请等待血液透析结束，释放中心静脉通路';
+  if (!S.vascularAccess?.lines?.some(line => line.type === 'cvc')) return '需先建立中心静脉通路';
+  if (S.vascularAccess.attempt) return '请等待当前置管操作结束';
+  return '';
+}
+
+function tpeStartBlocker(S) {
+  if (!S.running || S.death || S.discharged || S.dischargeOutcome) return '本例已结束';
+  if (active(S, 'tpe')) return '本床已启动血浆置换';
+  const liverCase = ['liverFailure', 'apap'].includes(S.caseId) || S.tags?.some(tag => tag === 'liver' || tag === 'apap');
+  if (!(liverCase && S.hepatotox >= 0.60 && S.coag <= 0.55 && (S.gcs <= 13 || S.map < 65))) {
+    return '适用于伴明显凝血障碍及意识或循环异常的严重急性肝衰竭';
+  }
+  return tpeAccessBlocker(S);
+}
+
+function tpeReadings(S) {
+  return { t: S.t, gcs: S.gcs, map: S.map };
+}
+
+function restoreTpeReadings(readings, time) {
+  const { t, gcs, map } = readings || {};
+  if (t === time && Number.isFinite(gcs) && gcs >= 3 && gcs <= 15 && Number.isFinite(map) && map >= 0) {
+    return { t, gcs, map };
+  }
+  return null;
 }
 
 function elapsedValue(value) {
@@ -76,12 +111,15 @@ function restore(S) {
       ? previous.startedAt : null;
     if (startedAt == null) continue;
     const wasActive = previous.active === true;
+    const seconds = id === 'tpe' ? Math.min(DEVICES.tpe.durationSeconds, elapsedValue(previous.seconds))
+      : elapsedValue(previous.seconds);
     const inUse = wasActive && !(S.death || S.discharged || S.dischargeOutcome)
       && !(id === 'vvEcmo' && active(S, 'vaEcmo')) && !(id === 'crrt' && S.dialysisUntil > S.t)
+      && !(id === 'tpe' && (seconds >= DEVICES.tpe.durationSeconds || tpeAccessBlocker(S)))
       && !(temperature && temperatureDevice(S));
     const stoppedAt = inUse ? null : Number.isFinite(previous.stoppedAt) && previous.stoppedAt >= startedAt
       ? Math.min(S.t, previous.stoppedAt) : S.t;
-    const session = { active: inUse, startedAt, stoppedAt, seconds: elapsedValue(previous.seconds), cost: elapsedValue(previous.cost) };
+    const session = { active: inUse, startedAt, stoppedAt, seconds, cost: elapsedValue(previous.cost) };
     const trial = previous.trial;
     const trialAllowed = inUse && previous.phase !== 'rewarming' && !(id === 'aorticBypass' && S.aorticSurgeryStartedAt != null);
     if (trialAllowed && Number.isFinite(trial?.startedAt) &&
@@ -95,6 +133,10 @@ function restore(S) {
       if (Number.isFinite(previous.lastSeizureAt) && previous.lastSeizureAt >= startedAt && previous.lastSeizureAt <= S.t) {
         session.lastSeizureAt = previous.lastSeizureAt;
       }
+    }
+    if (id === 'tpe') {
+      session.baseline = restoreTpeReadings(previous.baseline, startedAt);
+      session.endReadings = inUse ? null : restoreTpeReadings(previous.endReadings, stoppedAt);
     }
     if (temperature) {
       session.phase = inUse ? ['cooling', 'maintaining', 'rewarming'].find(phase => phase === previous.phase) || 'cooling'
@@ -123,11 +165,20 @@ function action(S, id, enable, fmt) {
   const otherEcmo = { vaEcmo: 'vvEcmo', vvEcmo: 'vaEcmo' }[id];
   if (enable && otherEcmo && active(S, otherEcmo)) return { ok: false, reason: `请先停止 ${DEVICES[otherEcmo].name}` };
   if (enable && id === 'crrt' && S.dialysisUntil > S.t) return { ok: false, reason: '本床血液透析仍在进行' };
+  if (enable && id === 'crrt' && active(S, 'tpe')) return { ok: false, reason: '请先结束血浆置换，释放中心静脉通路' };
+  if (enable && id === 'tpe') {
+    const reason = tpeStartBlocker(S);
+    if (reason) return { ok: false, reason };
+  }
   const temperature = TEMPERATURE_PROFILES[id];
   if (enable && temperature && temperatureDevice(S)) return { ok: false, reason: '本床已有设备控温或正在复温' };
 
   const session = (S.advancedCare ??= {})[id] ??= { ...EMPTY };
   const trialStop = !enable && Boolean(session.trial);
+  if (id === 'tpe' && !enable) {
+    finishTpe(S, fmt, '提前结束');
+    return { ok: true };
+  }
   if (temperature && !enable) {
     if (session.phase === 'rewarming') return { ok: false, reason: '正在受控复温' };
     delete session.trial;
@@ -153,6 +204,11 @@ function action(S, id, enable, fmt) {
       session.lastSeizureAt = null;
       session.pausedSeconds = 0;
     }
+    if (id === 'tpe') {
+      session.seconds = 0;
+      session.baseline = tpeReadings(S);
+      session.endReadings = null;
+    }
     if (temperature) {
       session.target = id === 'ttm' ? Math.min(temperature.target, Math.max(32, S.temp)) : temperature.target;
       session.phase = S.temp > session.target || (id === 'aorticBypass' && S.temp !== session.target) ? 'cooling' : 'maintaining';
@@ -166,7 +222,11 @@ function action(S, id, enable, fmt) {
     session.stoppedAt = S.t;
   }
   delete session.trial;
-  if (!trialStop) S.log.push([fmt(S.t), `${enable ? '启动' : '撤除'} ${name}`, 'good', S.t, null, true]);
+  if (id === 'tpe') {
+    const minutes = DEVICES.tpe.durationSeconds / 60;
+    S.log.push([fmt(S.t), `启动 ${name}｜预计 ${minutes} 模拟分钟，费用 ¥${startCost}｜GCS ${S.gcs}，MAP ${S.map} mmHg`,
+      'good', S.t, null, true]);
+  } else if (!trialStop) S.log.push([fmt(S.t), `${enable ? '启动' : '撤除'} ${name}`, 'good', S.t, null, true]);
   return { ok: true };
 }
 
@@ -178,6 +238,10 @@ function trialAction(S, id, begin, baseline) {
   const session = S.advancedCare[id];
   if (session.phase === 'rewarming') return { ok: false, reason: '正在受控复温' };
   if (Boolean(session.trial) === begin) return { ok: false, reason: begin ? `正在进行 ${name} 试撤` : `${name} 已在原运行状态` };
+  if (id === 'tpe' && !begin) {
+    const reason = tpeAccessBlocker(S);
+    if (reason) return { ok: false, reason };
+  }
   if (begin) {
     session.trial = { startedAt: S.t, baseline };
     if (id === 'aorticBypass') session.stableSince = null;
@@ -216,10 +280,36 @@ function eegReading(S) {
 function advance(S, seconds) {
   if (!(seconds > 0)) return;
   for (const id of DEVICE_IDS) {
-    if (Object.hasOwn(TEMPERATURE_PROFILES, id) || !active(S, id)) continue;
+    if (id === 'tpe' || Object.hasOwn(TEMPERATURE_PROFILES, id) || !active(S, id)) continue;
     S.advancedCare[id].seconds += seconds;
     charge(S, id, DEVICES[id].hourlyCost * seconds / 3600, 'running');
   }
+}
+
+function tpeRemainingSeconds(S) {
+  const session = S.advancedCare?.tpe;
+  return session?.active && !session.trial ? Math.max(0, DEVICES.tpe.durationSeconds - session.seconds) : Infinity;
+}
+
+function advanceTpe(S, seconds) {
+  const session = S.advancedCare?.tpe;
+  if (!session?.active || session.trial) return 0;
+  const remaining = tpeRemainingSeconds(S);
+  const delivered = Math.min(seconds, remaining);
+  session.seconds = delivered === remaining ? DEVICES.tpe.durationSeconds : session.seconds + delivered;
+  return delivered;
+}
+
+function finishTpe(S, fmt, action) {
+  const session = S.advancedCare.tpe;
+  delete session.trial;
+  session.active = false;
+  session.stoppedAt = S.t;
+  session.endReadings = tpeReadings(S);
+  const { name, durationSeconds } = DEVICES.tpe;
+  const minutes = Math.floor(session.seconds / 60);
+  const progress = `已置换 ${minutes} / ${durationSeconds / 60} 模拟分钟`;
+  S.log.push([fmt(S.t), `${name} ${action}｜${progress}｜GCS ${S.gcs}，MAP ${S.map} mmHg`, 'info', S.t, null, true]);
 }
 
 function regulateTemperature(S, id, seconds, fmt) {
@@ -268,9 +358,13 @@ function aorticStableSeconds(S, perfusionStable) {
   return Math.min(AORTIC_PREP_STABILITY, Math.max(0, S.t - session.stableSince));
 }
 
-function finish(S) {
+function finish(S, fmt) {
   for (const id of DEVICE_IDS) {
     if (!active(S, id)) continue;
+    if (id === 'tpe') {
+      finishTpe(S, fmt, '随病例结束而停止');
+      continue;
+    }
     const session = S.advancedCare[id];
     if (id === 'eeg') updateEeg(S, session);
     delete session.trial;
@@ -301,7 +395,7 @@ function ecmoFlow(S) {
 
 const API = { DEVICES, active, status, restore, action, advance, temperatureDevice, regulateTemperature,
   AORTIC_PREP_STABILITY, trackAorticStability, aorticStableSeconds, finish, dischargeBlockers, hadEcmo, hasEcmo, ecmoFlow,
-  trialAction, ecmoSupportFraction,
+  trialAction, ecmoSupportFraction, tpeStartBlocker, tpeAccessBlocker, tpeRemainingSeconds, advanceTpe, finishTpe,
   eegReading, monitor(S) {
     if (active(S, 'eeg')) updateEeg(S, S.advancedCare.eeg);
   } };

@@ -872,14 +872,9 @@ const ACTIONS = {
     name: '血液透析', cost: 1800,
     desc: '逐步清除钾、尿素和肌酐，疗程 3 个模拟小时。',
     apply: (S) => {
-      if (ADVANCED.active(S, 'crrt')) {
-        const status = S.advancedCare.crrt.trial ? '本床 CRRT 正在试撤，确认停机后可开始血液透析' : '本床正在运行 CRRT';
-        S.log.push(['操作', status, 'warn']);
-        return;
-      }
-      if (S.dialysisUntil > S.t) {
-        const minutes = Math.ceil((S.dialysisUntil - S.t) / 60);
-        S.log.push(['操作', `血液透析进行中，预计还需 ${minutes} 分钟`, 'info']);
+      const reason = dialysisStartBlocker(S);
+      if (reason) {
+        S.log.push(['操作', reason, S.dialysisUntil > S.t ? 'info' : 'warn']);
         return;
       }
       S.dialysisUntil = S.t + 180 * 60;
@@ -959,8 +954,9 @@ function restorePatient(S, saved = S) {
   syncPatientFields(S);
   // 旧版的 score 未参与结算。已生效的带教扣分及骤停计数仍由各自字段保存。
   delete S.score;
-  ADVANCED.restore(S);
   restoreVascularAccess(S, saved.vascularAccess);
+  ADVANCED.restore(S);
+  S.tpeBurdenRelief = Number.isFinite(saved.tpeBurdenRelief) ? clamp(saved.tpeBurdenRelief, 0, 1) : 0;
   if (S.traits && root.TRAITS) root.TRAITS.restore(S);
   // Keep the original clock/dose of pre-update orders; retire the former generic infection effect.
   for (const order of S.pk || []) {
@@ -1013,6 +1009,7 @@ function create(caseId, identity = IDENTITY) {
     diagnosticReports: [],
     death: null, discharged: false, dischargeOutcome: null,
     delivered: false, deliveryStartedAt: null, deliveryAt: null,
+    tpeBurdenRelief: 0,
     caProtectUntil: -1, dialysisUntil: -1, o2: 0, fio2: ROOM_AIR_OXYGEN, oxygenFlow: 0, mapBoost: 0,
     bleedStopped: false, cost: 0, drugCost: 0, drugCostPartial: false, events: [], arrests: 0, infection: 0,
     coag: 1.0, coagulationKineticsVersion: 1, tox: { benzo: 0, op: 0, apap: 0 }, env: makeEnv(),
@@ -1913,8 +1910,37 @@ function aorticBypassReady(S) {
     ADVANCED.aorticStableSeconds(S, aorticPerfusionStable(S)) >= ADVANCED.AORTIC_PREP_STABILITY - 1e-7;
 }
 
+function dialysisStartBlocker(S) {
+  if (!accessOpen(S)) return '本例已结束';
+  if (ADVANCED.active(S, 'tpe')) return '请先结束血浆置换，释放中心静脉通路';
+  if (ADVANCED.active(S, 'crrt')) {
+    return S.advancedCare.crrt.trial ? '本床 CRRT 正在试撤，确认停机后可开始血液透析' : '本床正在运行 CRRT';
+  }
+  if (S.dialysisUntil > S.t) {
+    const minutes = Math.ceil((S.dialysisUntil - S.t) / 60);
+    return `血液透析进行中，预计还需 ${minutes} 分钟`;
+  }
+  return '';
+}
+
+function tpeResumeBlocker(S) {
+  if (!accessOpen(S)) return '本例已结束';
+  if (!S.advancedCare?.tpe?.trial) return '当前没有暂停的血浆置换';
+  return ADVANCED.tpeAccessBlocker(S);
+}
+
 function advancedDevice(S, id) {
   const status = ADVANCED.status(S, id);
+  if (id === 'tpe') {
+    const durationSeconds = ADVANCED.DEVICES.tpe.durationSeconds;
+    const phase = status.active ? status.trial ? 'paused' : 'running' : status.seconds >= durationSeconds ? 'completed'
+      : status.startedAt != null ? 'stopped' : 'idle';
+    const reason = phase === 'running' ? '' : phase === 'paused' ? tpeResumeBlocker(S) : ADVANCED.tpeStartBlocker(S);
+    return { ...status, status: phase, elapsedMinutes: status.seconds / 60, durationMinutes: durationSeconds / 60,
+      remainingMinutes: (durationSeconds - status.seconds) / 60, reason,
+      canStart: !status.active && !reason, canResume: phase === 'paused' && !reason,
+      canPause: phase === 'running' && accessOpen(S), canStop: status.active && accessOpen(S) };
+  }
   if (id !== 'aorticBypass') return status;
   return { ...status,
     stableSeconds: ADVANCED.aorticStableSeconds(S, aorticPerfusionStable(S)),
@@ -1953,6 +1979,14 @@ function advancedDeviceReadings(S, id) {
     return reading.text + seizure;
   }
   const state = S.advancedCare?.[id];
+  if (id === 'tpe') {
+    const progress = advancedDevice(S, id);
+    const activities = { idle: '未开始', running: '正在置换', paused: '置换暂停', completed: '疗程完成', stopped: '提前结束' };
+    const values = knownResults(S);
+    return [`${activities[progress.status]}，已置换 ${Math.floor(progress.elapsedMinutes)}/${progress.durationMinutes} 模拟分钟`,
+      `GCS ${S.gcs}`, `MAP ${S.map} mmHg`, reportedDeviceValue(values.coag, '凝血指数', ''),
+      reportedDeviceValue(values.inr, 'INR', ''), reportedDeviceValue(values.ca, '离子钙', 'mmol/L')].join('，');
+  }
   if (id === 'crrt') {
     const activity = state?.trial ? '净化暂停' : state?.active ? '正在净化' : '净化已停止';
     const values = knownResults(S);
@@ -1998,7 +2032,7 @@ function advancedDeviceAction(S, id, enable) {
   }
   const vaEcmo = id === 'vaEcmo';
   const trialChange = enable === 'trial' || enable === 'restore';
-  const trialStop = enable === false && S.advancedCare?.[id]?.trial;
+  const trialStop = id !== 'tpe' && enable === false && S.advancedCare?.[id]?.trial;
   const before = trialChange || trialStop ? advancedDeviceReadings(S, id) : null;
   const result = trialChange ? ADVANCED.trialAction(S, id, enable === 'trial', before) : ADVANCED.action(S, id, enable, fmt);
   if (!result.ok) return result;
@@ -2015,8 +2049,10 @@ function advancedDeviceAction(S, id, enable) {
   }
   if (id === 'crrt') S.akiObservation = null;
   if (before != null) {
-    const action = trialStop ? ADVANCED.active(S, id) ? '试撤后开始受控复温' : '试撤后确认停机'
-      : enable === 'trial' ? '开始试撤' : id === 'eeg' ? '结束试撤，恢复采集' : '结束试撤，恢复原支持';
+    const restored = { eeg: '结束试撤，恢复采集', tpe: '继续置换' }[id] || '结束试撤，恢复原支持';
+    const action = id === 'tpe' && enable === 'trial' ? '暂停置换'
+      : trialStop ? ADVANCED.active(S, id) ? '试撤后开始受控复温' : '试撤后确认停机'
+        : enable === 'trial' ? '开始试撤' : restored;
     S.log.push([fmt(S.t), `${ADVANCED.DEVICES[id].name} ${action}｜操作前 ${before}｜操作后 ${advancedDeviceReadings(S, id)}`,
       'good', S.t, null, true]);
   }
@@ -2320,11 +2356,15 @@ function orderMedication(S, id, dose, route) {
 
 function accessOptions(S) {
   const options = VASCULAR.getOptions(S.vascularAccess, accessContext(S));
-  return accessOpen(S) ? options : options.map(option => ({ ...option, enabled: false, reason: '当前病例已结束' }));
+  if (!accessOpen(S)) return options.map(option => ({ ...option, enabled: false, reason: '当前病例已结束' }));
+  if (!ADVANCED.active(S, 'tpe')) return options;
+  return options.map(option => option.type === 'cvc' ? option
+    : { ...option, enabled: false, reason: '血浆置换正在占用中心静脉通路' });
 }
 
 function startAccess(S, type) {
   if (!accessOpen(S)) return { ok: false, reason: '当前病例已结束' };
+  if (type !== 'cvc' && ADVANCED.active(S, 'tpe')) return { ok: false, reason: '血浆置换正在占用中心静脉通路' };
   const result = VASCULAR.start(S.vascularAccess, { ...accessContext(S), type });
   if (result.ok) {
     const { name, seconds } = result.attempt;
@@ -2471,12 +2511,29 @@ function lactateReadings(S) {
 function tick(S, dtSec) {
   if (!S.running || !Number.isFinite(dtSec) || dtSec <= 0) return S;
   const endsAt = S.vascularAccess?.attempt?.endsAt;
-  if (!Number.isFinite(endsAt) || endsAt > S.t + dtSec + 1e-7) return advancePhysiology(S, dtSec);
+  if (!Number.isFinite(endsAt) || endsAt > S.t + dtSec + 1e-7) return advanceAcrossTpeEnd(S, dtSec);
   const beforeAccess = clamp(endsAt - S.t, 0, dtSec);
-  if (beforeAccess > 1e-7) advancePhysiology(S, beforeAccess);
+  if (beforeAccess > 1e-7) advanceAcrossTpeEnd(S, beforeAccess);
   if (S.running) completeAccess(S, Math.max(S.t, endsAt));
   const remaining = dtSec - beforeAccess;
-  return remaining > 1e-7 ? advancePhysiology(S, remaining) : S;
+  return remaining > 1e-7 ? advanceAcrossTpeEnd(S, remaining) : S;
+}
+
+function advanceAcrossTpeEnd(S, dtSec) {
+  const remaining = ADVANCED.tpeRemainingSeconds(S);
+  if (remaining >= dtSec) return advancePhysiology(S, dtSec);
+  if (remaining > 0) advancePhysiology(S, remaining);
+  return advancePhysiology(S, dtSec - remaining);
+}
+
+function advanceTpeSupport(previous, halfLife, fullCourse, delivered, seconds) {
+  const rate = Math.LN2 / halfLife;
+  const retained = previous * Math.exp(-rate * seconds);
+  if (delivered === 0) return retained;
+  // Integrate the steady input during exchange and decay across the entire step.
+  const input = fullCourse * -Math.expm1(-rate * delivered) * Math.exp(-rate * (seconds - delivered))
+    / (rate * ADVANCED.DEVICES.tpe.durationSeconds);
+  return retained + input;
 }
 
 function advancePhysiology(S, dtSec) {
@@ -2494,8 +2551,19 @@ function advancePhysiology(S, dtSec) {
   const thyroidDepression = clamp(S.myxedemaSeverity || 0, 0, 1);
   const previousTime = S.t;
   S.t += dtSec;
+  const tpeSeconds = ADVANCED.advanceTpe(S, dtSec);
   // Donor factors affect observed clotting while present, separately from endogenous synthesis.
-  if (S.plasmaFactorSupport > 0) S.plasmaFactorSupport *= Math.exp(-Math.LN2 * dtMin / 240);
+  if (S.plasmaFactorSupport > 0 || tpeSeconds > 0) {
+    S.plasmaFactorSupport = Math.min(1, advanceTpeSupport(S.plasmaFactorSupport || 0, 4 * 3600, 0.72, tpeSeconds, dtSec));
+  }
+  if (S.tpeBurdenRelief > 0 || tpeSeconds > 0) {
+    S.tpeBurdenRelief = advanceTpeSupport(S.tpeBurdenRelief || 0, 2 * 3600, 0.80, tpeSeconds, dtSec);
+  }
+  if (tpeSeconds > 0) {
+    // Compressed simulation of citrate-related ionized calcium loss.
+    applyDelta(S, 'ca', -0.20 * tpeSeconds / ADVANCED.DEVICES.tpe.durationSeconds);
+  }
+  const tpeBurdenRelief = S.tpeBurdenRelief || 0;
   // 同一段合用只提示一次；任一药结束后允许下次合用重新提示。
   for (const pair of Object.keys(S._ix || {})) {
     if (!pair.split('|').every(name => hasInteractionExposure(S, name))) delete S._ix[pair];
@@ -2982,7 +3050,7 @@ function advancePhysiology(S, dtSec) {
   const pressorGain = clamp(1 + vasoNet / 16, 0.30, 3.6);
   const toneTarget = clamp(17.5 * baro * (0.45 + 0.55 * reserve) * pressorGain + 1.5 * stimulus
       - (S.infection || 0) * 11.0
-      - (S.hepatotox || 0) * 6.0        // 肝衰竭 → 血管扩张（肝肾综合征/低血压）
+      - (S.hepatotox || 0) * 6.0 * (1 - tpeBurdenRelief)  // 肝衰竭所致的血管扩张
       + (S.svrDrive || 0)               // 病理模块的血管收缩驱动（替代旧的 svrFloor 直接钳制）
       + 6.0 * (S.cholinergic || 0)      // 胆碱能 → 血管扩张
       + clamp(((S.icp || 0) - 0.60) * 45, 0, 18)   // Cushing：颅压高 → 外周阻力升（封顶，避免 SVR 冲到 50+）
@@ -3172,7 +3240,7 @@ function advancePhysiology(S, dtSec) {
       - clamp((S.seizure || 0) * 9, 0, 8)   // 抽搐发作时意识下降
       - clamp((S.tca || 0) * 7, 0, 6)       // 三环类：抗胆碱能 + 中枢抑制
       - clamp(((S.hepatotox || 0) - 0.45) * 14, 0, 8) *
-        (1 - (S.tags?.includes('liver') ? 0.30 * drugActivity(S, 'lactulose') : 0))
+        (1 - (S.tags?.includes('liver') ? 0.30 * drugActivity(S, 'lactulose') : 0)) * (1 - tpeBurdenRelief)
       - clamp((S.temp - 40) * 4, 0, 6)
       - (S.hco3 < 10 ? 2 : 0)), 3, 15);
   if (S.odsDamage) S.gcs = Math.min(S.gcs, 8);
@@ -3184,6 +3252,7 @@ function advancePhysiology(S, dtSec) {
   CARDIAC_EMERGENCIES?.advance(S, dtSec, { bp, drugActivity, restoreSinusRhythm, triggerPulselessVt, refreshCardiacCirculation, fmt });
   ADVANCED.monitor(S);
   if (temperatureDevice === 'aorticBypass') ADVANCED.trackAorticStability(S, aorticPerfusionStable(S));
+  if (tpeSeconds > 0 && ADVANCED.tpeRemainingSeconds(S) === 0) ADVANCED.finishTpe(S, fmt, '疗程完成');
 
   /* ---------- 18. 累积损伤（剂量×时间积分，替代"某指标超阈值 N 分钟"计时器） ---------- */
   const ins = S.insult;
@@ -3491,7 +3560,7 @@ function endCase(S, type, reason, dischargeOutcome = null) {
   if (type === 'discharge' && dischargeOutcome?.status !== 'failed' && ADVANCED.dischargeBlockers(S).length) return;
   finishPumps(S);
   for (const order of S.pk || []) if (order.infusionMinutes) stopInfusion(S, order);
-  ADVANCED.finish(S);
+  ADVANCED.finish(S, fmt);
   S.running = false;
   closeVascularAccess(S);
   if (type === 'death') {
@@ -4190,6 +4259,10 @@ const API = {
               orderMedication, accessState, accessOptions, startAccess, accessRemaining,
               REALISM_BONUS, ventilatorSettings, setVentilatorSettings, setVentilatorFlow, oxygenSettings, setOxygenFlow,
               ADVANCED_DEVICES: ADVANCED.DEVICES, advancedDevice, advancedDeviceAction, advancedDeviceReadings, ttmStartBlocker, vaEcmoReadings,
+              tpeStartBlocker: ADVANCED.tpeStartBlocker, tpeResumeBlocker, dialysisStartBlocker,
+              getTpeStatus: S => advancedDevice(S, 'tpe'), startTpe: S => advancedDeviceAction(S, 'tpe', true),
+              pauseTpe: S => advancedDeviceAction(S, 'tpe', 'trial'), resumeTpe: S => advancedDeviceAction(S, 'tpe', 'restore'),
+              stopTpe: S => advancedDeviceAction(S, 'tpe', false),
               advancedDeviceCost: S => S.deviceCost || 0, advancedDischargeBlockers: ADVANCED.dischargeBlockers,
               eegReading: ADVANCED.eegReading, aorticBypassIndicated, aorticBypassReady, aorticPerfusionStable,
               dischargeCheck, signDischarge, glucoseDischargeTarget, glucoseReviewStatus, potassiumTarget, convulsionSigns, conditionReviewBaseline, conditionReviewChange,

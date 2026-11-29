@@ -241,6 +241,180 @@ function roundTrip(S) {
 }
 
 {
+  const spec = { ...CASEGEN.generate(2, 43, ['liverFailure']), prehospitalAccess: { type: 'piv' } };
+  const S = E.create(spec, identity);
+  const other = E.create(spec, identity);
+  const status = E.getTpeStatus;
+  assert.equal(status(S).status, 'idle');
+  assert.match(E.startTpe(S).reason, /中心静脉/);
+  assert.equal(S.cost, 0);
+  assert.equal(E.startAccess(S, 'cvc').ok, true);
+  run(S, 179);
+  assert.equal(status(S).canStart, false, '置管进行中尚未建立中心通路');
+  run(S, 1);
+  assert.equal(E.accessState(S).lines[0].type, 'cvc');
+  assert.equal(status(S).canStart, true);
+
+  const healthy = E.create({ ...scenario(), prehospitalAccess: { type: 'cvc' } }, identity);
+  assert.equal(status(healthy).canStart, false);
+  assert.equal(E.startTpe(healthy).ok, false);
+  assert.equal(healthy.cost, 0);
+  const intermittent = roundTrip(S);
+  E.ACTIONS.dialysis.apply(intermittent);
+  assert.match(E.startTpe(intermittent).reason, /透析/);
+  const continuous = roundTrip(S);
+  act(continuous, 'crrt');
+  assert.match(E.startTpe(continuous).reason, /CRRT/);
+
+  const baselineCost = S.cost;
+  const volume = S.vol;
+  const initialCalcium = S.ca;
+  const nativeCoag = S.coag;
+  act(S, 'tpe');
+  assert.equal(status(S).status, 'running');
+  assert.equal(status(S).durationMinutes, 240);
+  assert.equal(status(S).elapsedMinutes, 0);
+  assert.equal(S.cost - baselineCost, 12000);
+  assert.equal(E.advancedDeviceCost(S), 12000);
+  assert.equal(FINANCE.costSummary(S).partialUpfront, 3600);
+  assert.equal(S.vol, volume, '置换开机时保持等容');
+  close(E.coagulation(S), nativeCoag);
+  assert.equal(E.startTpe(S).ok, false);
+  assert.match(E.startAccess(S, 'piv').reason, /占用中心静脉通路/);
+  assert.equal(E.advancedDeviceAction(S, 'crrt', true).ok, false);
+  E.ACTIONS.dialysis.apply(S);
+  assert.equal(S.dialysisUntil, -1);
+
+  run(S, 15 * 60);
+  assert.equal(status(S).elapsedMinutes, 15);
+  assert.ok(E.coagulation(S) > S.coag);
+  assert.equal(status(other).status, 'idle');
+  assert.equal(other.cost, 0);
+  close(E.coagulation(other), other.coag);
+  assert.equal(E.pauseTpe(S).ok, true);
+  assert.equal(status(S).status, 'paused');
+  assert.equal(E.accessOptions(S).find(option => option.type === 'io').enabled, false);
+  const beforePause = S.plasmaFactorSupport;
+  const calciumBeforePause = S.ca;
+  assert.ok(calciumBeforePause < initialCalcium);
+  const loaded = roundTrip(S);
+  assert.deepEqual(status(loaded), status(S));
+  close(loaded.plasmaFactorSupport, beforePause);
+  assert.equal(loaded.cost, S.cost);
+  run(loaded, 10 * 60);
+  assert.equal(status(loaded).elapsedMinutes, 15);
+  assert.ok(loaded.plasmaFactorSupport < beforePause, '暂停期间已送达的供体因子衰减');
+  close(loaded.ca, calciumBeforePause);
+  assert.equal(E.advancedDeviceAction(loaded, 'crrt', true).ok, false);
+  E.ACTIONS.dialysis.apply(loaded);
+  assert.equal(loaded.dialysisUntil, -1);
+
+  assert.equal(E.resumeTpe(loaded).ok, true);
+  run(loaded, 10 * 60);
+  assert.equal(status(loaded).elapsedMinutes, 25);
+  assert.ok(loaded.plasmaFactorSupport > beforePause);
+  assert.ok(loaded.ca < calciumBeforePause);
+  assert.equal(E.stopTpe(loaded).ok, true);
+  const stopped = roundTrip(loaded);
+  assert.equal(status(stopped).status, 'stopped');
+  assert.equal(status(stopped).elapsedMinutes, 25);
+  assert.equal(E.resumeTpe(stopped).ok, false);
+  assert.equal(stopped.cost - baselineCost, 12000);
+  assert.equal(status(stopped).baseline.t, 180);
+  assert.equal(status(stopped).endReadings.t, stopped.t);
+  assert.equal(E.accessOptions(stopped).find(option => option.type === 'io').enabled, true);
+  act(stopped, 'crrt');
+  act(stopped, 'crrt', false);
+  const nextCourseCost = stopped.cost;
+  assert.equal(E.startTpe(stopped).ok, true);
+  assert.equal(status(stopped).elapsedMinutes, 0);
+  assert.equal(stopped.cost - nextCourseCost, 12000);
+  assert.equal(status(other).status, 'idle');
+}
+
+{
+  const spec = { ...CASEGEN.generate(2, 43, ['liverFailure']), prehospitalAccess: { type: 'cvc' } };
+  const S = E.create(spec, identity);
+  const control = E.create(spec, identity);
+  act(S, 'tpe');
+  const initialLiverInjury = S.hepatotox;
+  const preExchangeReportAt = E.orderTest(S, 'liver');
+  for (let i = 0; i < 30 * 6; i++) {
+    for (const patient of [S, control]) {
+      E.tick(patient, 10);
+      CASEGEN.step(patient, 10, E);
+    }
+  }
+  assert.ok(S.hepatotox > initialLiverInjury, '原发肝损病程继续进展');
+  close(S.hepatotox, control.hepatotox);
+  close(S.hbvInjuryDrive, control.hbvInjuryDrive);
+  close(S.coag, control.coag);
+  assert.ok(E.coagulation(S) > E.coagulation(control));
+  assert.ok(S.tpeBurdenRelief > 0);
+  E.pollTests(S);
+  const initialReport = E.reports(S, 'liver').at(-1);
+  assert.equal(initialReport.sampledAt, 0);
+  assert.equal(initialReport.reportedAt, preExchangeReportAt);
+  const followUpSample = S.t;
+  const followUpAt = E.orderTest(S, 'liver');
+  const sampledCoag = Number(E.coagulation(S).toFixed(2));
+  run(S, followUpAt - S.t);
+  E.pollTests(S);
+  const followUp = E.reports(S, 'liver').at(-1);
+  assert.equal(followUp.sampledAt, followUpSample);
+  assert.equal(followUp.reportedAt, followUpAt);
+  assert.equal(followUp.values.coag, sampledCoag);
+  assert.ok(followUp.values.coag > initialReport.values.coag);
+
+  // Let the physiology engine run with a fixed liver injury while checking the four-hour timer.
+  const endsAt = 240 * 60;
+  while (S.t < endsAt - 0.5) E.tick(S, Math.min(10, endsAt - 0.5 - S.t));
+  assert.equal(E.getTpeStatus(S).status, 'running');
+  const split = roundTrip(S);
+  E.tick(S, 1.25);
+  E.tick(split, 0.5);
+  assert.equal(E.getTpeStatus(split).status, 'completed');
+  E.tick(split, 0.75);
+  assert.equal(S.death, null);
+  for (const patient of [S, split]) {
+    const completed = E.getTpeStatus(patient);
+    assert.equal(completed.status, 'completed');
+    assert.equal(completed.elapsedMinutes, 240);
+    assert.equal(completed.remainingMinutes, 0);
+    assert.equal(E.advancedDevice(patient, 'tpe').stoppedAt, endsAt);
+    const completions = patient.log.filter(([, message]) => /血浆置换.*完成/.test(message));
+    assert.deepEqual(completions.map(entry => entry[3]), [endsAt]);
+    assert.equal(E.advancedDeviceCost(patient), 12000);
+  }
+  close(S.plasmaFactorSupport, split.plasmaFactorSupport);
+  close(S.tpeBurdenRelief, split.tpeBurdenRelief);
+  close(S.ca, split.ca);
+  const completed = roundTrip(S);
+  const supportAtEnd = completed.plasmaFactorSupport;
+  E.tick(completed, 60);
+  assert.equal(E.getTpeStatus(completed).elapsedMinutes, 240);
+  assert.ok(completed.plasmaFactorSupport < supportAtEnd);
+  assert.equal(E.advancedDeviceCost(completed), 12000);
+}
+
+{
+  const spec = { ...CASEGEN.generate(2, 43, ['liverFailure']), prehospitalAccess: { type: 'cvc' } };
+  const S = E.create(spec, identity);
+  S.hepatotox = 0.96;
+  S.coag = 0.25;
+  S._liverMin = 29.5;
+  act(S, 'tpe');
+  assert.equal(S._liverMin, 29.5);
+  E.tick(S, 29);
+  assert.ok(E.coagulation(S) > S.coag);
+  assert.equal(S.death, null);
+  E.tick(S, 2);
+  assert.match(S.death?.reason, /暴发性肝衰竭/);
+  assert.equal(E.advancedDevice(S, 'tpe').active, false);
+  assert.equal(E.advancedDeviceCost(S), 12000);
+}
+
+{
   const scenarios = ['highK', 'aki', 'bph'];
   const advance = (S, minutes) => {
     for (let step = 0; step < minutes * 6; step++) {
@@ -523,4 +697,4 @@ function roundTrip(S) {
   assert.equal(E.finalScore(S), 64, '评分仍执行失当用药的带教扣分');
 }
 
-console.log('高级设备：逐床状态、计费、病理效应、撤除评估、脑电与旧档通过');
+console.log('高级设备：逐床状态、计费、病理效应、血浆置换、撤除评估、脑电与旧档通过');

@@ -38,6 +38,25 @@ function arrest(C) {
   return S;
 }
 
+// 持续热负荷和冷负荷下，回路缓慢双向调温。试撤及其他控温目标独立验证。
+for (const [initial, drive] of [[39.4, 0.6], [34.0, -0.6]]) {
+  const S = E.create(caseFor(6, { temp: initial, tempDrive: drive }), patient);
+  const before = S.temp;
+  assert.ok(E.advancedDeviceAction(S, 'crrt', true).ok);
+  assert.equal(S.temp, before);
+  run(S, 60);
+  assert.ok(Math.abs(S.temp - initial) < 0.2);
+  const active = roundTrip(S);
+  assert.ok(E.advancedDeviceAction(S, 'crrt', 'trial').ok);
+  run(S, 90 * 60, 10);
+  run(active, 90 * 60, 10);
+  assert.ok(active.running && active.temp > 36.1 && active.temp < 37.5);
+  assert.ok(Math.abs(S.temp - 36.8) > Math.abs(active.temp - 36.8) + 1);
+  assert.ok(E.advancedDeviceAction(active, 'ttm', true).ok);
+  run(active, 30 * 60, 10);
+  assert.equal(active.temp, 34);
+}
+
 {
   const normal = E.create(caseFor(), patient);
   const high = E.create(caseFor(6), patient);

@@ -4046,7 +4046,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.60.5';
+const APP_VERSION = '1.60.6';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -5128,6 +5128,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.60.6', notes: ['普通血透和 CRRT 均可清除尿素和肌酐、补碱、缓慢调节钠氯钙，并按容量与灌注情况超滤。', 'CRRT 回路可缓慢降温或复温，目标 36.8 ℃。试撤时暂停回路控温，合用亚低温或手术体外循环控温时遵从专用设备目标。'] },
   { v: '1.60.5', notes: ['修复多个标签页打开病房时旧进度覆盖新存档的问题。', '出院评估纳入进行中的透析和未解除的尿潴留。烧伤合并其他高产钾疾病时保留相应病程。', '室速转复、肺栓塞取栓和抗惊厥带教提示核对实际给药。病例或探索结束时同步收尾输液与介入记录。'] },
   { v: '1.60.4', notes: ['N1–N5 的出院评估可回看已测得的异常血管张力及测量时间。N6、N7 的出院评估只显示整体是否达标，查体结果可从本床报告复阅。'] },
   { v: '1.60.3', notes: ['修正骤停前的休克倒计时在持续恢复灌注后仍影响下一次休克的问题。', '骤停患者灌注稳定后再次恶化时，即使心律相同，也会提示床位并恢复 1×。', '修正旧存档的抢救计时与骤停病因归档。'] },

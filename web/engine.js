@@ -120,6 +120,7 @@ const DIURETICS_WITH_LEGACY_VOLUME_EFFECT = new Set(['furosemide', 'spironolacto
 const THYROID_THERAPY = new Set(['propylthiouracil', 'methimazole', 'hydrocortisone', 'dexamethasone', 'propranolol']);
 const COOLING_TARGET = 38.5;
 const WARMING_TARGET = 36.1;
+const CRRT_TEMPERATURE_TARGET = 36.8;
 const DISCHARGE_GLUCOSE_MIN = 4;
 const DISCHARGE_GLUCOSE_MAX = 12;
 const DKA_DISCHARGE_GLUCOSE_MAX_EXCLUSIVE = 11;
@@ -879,7 +880,7 @@ const ACTIONS = {
   },
   dialysis: {
     name: '血液透析', cost: 1800,
-    desc: '逐步清除钾、尿素和肌酐，疗程 3 个模拟小时。',
+    desc: '3 个模拟小时内清除钾、尿素和肌酐，逐步补碱并调节其他电解质，容量过多时进行超滤。',
     apply: (S) => {
       const reason = dialysisStartBlocker(S);
       if (reason) {
@@ -2010,8 +2011,11 @@ function advancedDeviceReadings(S, id) {
     const activity = state?.trial ? '净化暂停' : state?.active ? '正在净化' : '净化已停止';
     const values = knownResults(S);
     const urine = S.urineDrained ? `尿量 ${r1(S.uo * 60)} mL/h` : '尿量 待观察';
+    const thermal = !state?.active || state.trial ? '回路控温已暂停' :
+      ADVANCED.temperatureDevice(S) ? '体温由专用控温设备管理' : `回路控温目标 ${CRRT_TEMPERATURE_TARGET} ℃`;
     return [activity, reportedDeviceValue(values.k, '血钾', 'mmol/L'), reportedDeviceValue(values.cr, '肌酐', 'µmol/L'),
-      reportedDeviceValue(values.hco3, '碳酸氢根', 'mmol/L'), urine].join('，');
+      reportedDeviceValue(values.bun, '尿素氮', 'mmol/L'), reportedDeviceValue(values.na, '血钠', 'mmol/L'),
+      reportedDeviceValue(values.hco3, '碳酸氢根', 'mmol/L'), urine, `核心体温 ${S.temp.toFixed(1)} ℃`, thermal].join('，');
   }
   if (id === 'ttm' || id === 'aorticBypass') {
     const temperature = `核心体温 ${Number.isFinite(S.temp) ? `${S.temp.toFixed(1)} ℃` : '未取得读数'}`;
@@ -2840,12 +2844,20 @@ function advancePhysiology(S, dtSec) {
   const maintenanceIntake = 0.0017 * clamp((maintenanceReference - S.vol) / 0.9, 0, 1);
   S.vol = clamp(S.vol + maintenanceIntake * dtMin, 1.5, 7.8);
 
+  // 快进跨过常规透析结束时，只结算仍接通回路的时间。
+  const dialysisMinutes = clamp(((S.dialysisUntil ?? previousTime) - previousTime) / 60, 0, dtMin);
   const crrtActive = ADVANCED.active(S, 'crrt') && !S.advancedCare.crrt.trial;
-  if (crrtActive) {
-    // 模拟低速等渗超滤，容量偏低时暂停净脱水。
-    const congestion = Math.max((S.interstitium - 11) / 2, (S.lungWater - 0.25) / 0.4);
-    const ultrafiltration = 0.0025 * clamp(congestion, 0, 1) * clamp((S.vol - 4.2) / 0.5, 0, 1);
-    applyDelta(S, 'vol', -ultrafiltration * dtMin);
+  const crrtMinutes = crrtActive ? dtMin : 0;
+  const dialysisClearance = -Math.expm1(-Math.LN2 * (dialysisMinutes / 90 + crrtMinutes / 150));
+  if (dialysisClearance > 0) {
+    // 容量过多时进行等渗超滤，低容量或低血压时暂停净脱水。
+    const congestion = Math.max((S.interstitium - 11) / 2, (S.lungWater - 0.25) / 0.4, (S.vol - 4.9) / 0.7);
+    const volumeReserve = clamp((S.vol - 4.2) / 0.5, 0, 1);
+    const pressureReserve = clamp(((S.map ?? 80) - 60) / 15, 0, 1);
+    const requestedRemoval = (0.010 * dialysisMinutes + 0.0025 * crrtMinutes)
+      * clamp(congestion, 0, 1) * volumeReserve * pressureReserve;
+    const removable = Math.min(Math.max(0, S.vol - 4.2) / 0.60, Math.max(0, S.freeWater + 3) / 0.85);
+    applyDelta(S, 'vol', -Math.min(requestedRemoval, removable));
   }
 
   /* 肺水：Starling 滤过（肺毛细血管压 − 胶体渗透压）− 淋巴/利尿清除
@@ -2875,26 +2887,35 @@ function advancePhysiology(S, dtSec) {
   S.gfr = gfrNow;
   /* 肌酐：生成恒定 − 清除 ∝ GFR，一阶滞后（替代原来"模块直接写 cr"） */
   S.cr = clamp(S.cr + (S.crProd - 0.0128 * (gfrNow / 110) * S.cr) * dtMin, 25, 1400);
-  /* 透析清除肌酐与尿素（半衰期约 90 min）。时间步跨过结束时只计透析仍在运行的部分。 */
-  const dialysisMinutes = clamp((S.dialysisUntil - previousTime) / 60, 0, dtMin);
-  if (dialysisMinutes > 0) {
-    const retention = Math.exp(-Math.LN2 / 90 * dialysisMinutes);
-    S.cr = Math.min(S.cr, Math.max(40, S.cr * retention));
-    S.bun = clamp(S.bun * retention, 1.5, 160);
-    if (S.t >= S.dialysisUntil) S.log.push([fmt(S.dialysisUntil), '血液透析已结束，需复查血钾并观察反跳', 'info', S.dialysisUntil, null, true]);
-  }
-  if (crrtActive) {
-    // 连续清除逐步逼近置换液平衡，肾功能与自身尿量继续独立计算。
-    const removal = -Math.expm1(-Math.LN2 * dtMin / 150);
-    S.cr -= Math.max(0, S.cr - 75) * removal;
-    S.bun -= Math.max(0, S.bun - 4.5) * removal;
-  }
-
   S.bun = clamp(S.bun + (S.cr * 0.045 + 1.2 - S.bun) * 0.004 * dtMin, 1.5, 160);
   S.uo = urineOutput(S, renalPerf);
+  if (dialysisClearance > 0) {
+    // 体外清除作用于血中溶质，自身清除和产尿仍按肾灌注与损伤状态计算。
+    S.cr -= Math.max(0, S.cr - 75) * dialysisClearance;
+    S.bun -= Math.max(0, S.bun - 4.5) * dialysisClearance;
+    applyDelta(S, 'cl', (103 - S.cl) * dialysisClearance);
+    applyDelta(S, 'ca', (1.2 - S.ca) * dialysisClearance);
+    if (S.dabigatranLoad > 0) {
+      // 仅清除血中达比加群。CRRT 的额外清除慢于普通血透，药物本身的消退由病例推进。
+      // https://pubmed.ncbi.nlm.nih.gov/23389759/ https://pubmed.ncbi.nlm.nih.gov/25661675/
+      const cleared = S.dabigatranLoad * -Math.expm1(-Math.LN2 * (dialysisMinutes / 240 + crrtMinutes / 3600));
+      S.dabigatranLoad -= cleared;
+      S.coag = Math.min(2, S.coag + 0.63 * cleared);
+    }
+  }
+  if (dialysisMinutes > 0 && S.t >= S.dialysisUntil) {
+    S.log.push([fmt(S.dialysisUntil), '血液透析已结束，需复查电解质、酸碱及肾功能，观察血钾反跳', 'info', S.dialysisUntil, null, true]);
+  }
 
   /* ---------- 5. 钠与水：渗透压由 Na 质量 / ECF 水决定 ---------- */
-  S.na = clamp((S.naMass || 1680) / Math.max(6, S.ecfVd + S.freeWater), 100, 185);
+  const sodiumVolume = Math.max(6, S.ecfVd + S.freeWater);
+  if (dialysisClearance > 0) {
+    // 模拟调钠后的透析液，将回路对血钠的贡献限制在 24 h 内 6 mmol/L。
+    const sodiumGradient = 140 - (S.naMass || 1680) / sodiumVolume;
+    const sodiumLimit = 6 * (dialysisMinutes + crrtMinutes) / (24 * 60);
+    applyDelta(S, 'na', clamp(sodiumGradient * dialysisClearance, -sodiumLimit, sodiumLimit));
+  }
+  S.na = clamp((S.naMass || 1680) / sodiumVolume, 100, 185);
   const naPrev = S._naPrev == null ? S.na : S._naPrev;
   S._naPrev = S.na;
   const dNa = (S.na - naPrev) / dtMin;                     // mmol/L/min
@@ -3187,7 +3208,19 @@ function advancePhysiology(S, dtSec) {
   }
   // 复温可能在本步中途完成；停机后的秒数按患者自身的热平衡推进。
   const passiveSeconds = regulated ? S.t - (temperatureSession.stoppedAt ?? S.t) : dtSec;
-  if (passiveSeconds > 0) S.temp = lerp(S.temp, tempT, -Math.expm1(-0.05 * passiveSeconds / 60));
+  if (passiveSeconds > 0) {
+    let rate = 0.05;
+    if (crrtActive && !ADVANCED.temperatureDevice(S)) {
+      // 回路部分抵消偏离正常方向的热负荷。保留病因及体表降温、保暖的作用。
+      const target = CRRT_TEMPERATURE_TARGET;
+      const opposing = (tempT - S.temp) * (target - S.temp) <= 0;
+      const patientRate = opposing ? 0.005 : rate;
+      const circuitRate = 0.025;
+      rate = patientRate + circuitRate;
+      tempT = (patientRate * tempT + circuitRate * target) / rate;
+    }
+    S.temp = lerp(S.temp, tempT, -Math.expm1(-rate * passiveSeconds / 60));
+  }
   if (env.cooling && S.temp <= COOLING_TARGET) {
     if (prevTemp > COOLING_TARGET) S.temp = COOLING_TARGET;
     env.cooling = 0;
@@ -3233,18 +3266,19 @@ function advancePhysiology(S, dtSec) {
      （β-羟丁酸是"潜在碳酸氢盐"）——替代原来"补碱之外没有任何回收途径"的写法 */
   const ketoRecover = 0.060 * clamp(insEff - 0.6, 0, 1.6);
   const bicarbonateBaseline = 24 + chronicRespiratoryBicarbonate(S);
-  const dialysisBicarbonateDeficit = Math.max(0, 24 - S.hco3);
   const hco3Gen = clamp(0.004 * (bicarbonateBaseline - S.hco3) / 8 + 0.004, 0.0015, 0.020)
                 * clamp(gfrNow / 110, 0.12, 1.1)
-                + (crrtActive ? 0.018 * dialysisBicarbonateDeficit : 0)
                 + ketoRecover
                 + (S.hco3Boost || 0);
   const hco3Cons = 0.004
                  + 0.0022 * Math.max(0, S.lac - 1.2)
                  + 0.10 * ketone
                  + 0.004 * (S.hepatotox || 0);
-  const dialysisBuffer = Math.min(0.05 * dialysisMinutes, dialysisBicarbonateDeficit);
-  S.hco3 = clamp(S.hco3 + (hco3Gen - hco3Cons) * dtMin + dialysisBuffer, 1, 40);
+  const nativeBicarbonate = S.hco3 + (hco3Gen - hco3Cons) * dtMin;
+  const bufferDeficit = Math.max(0, 24 - nativeBicarbonate);
+  const dialysisBuffer = Math.min(0.05 * dialysisMinutes, bufferDeficit * -Math.expm1(-0.022 * dialysisMinutes));
+  const crrtBuffer = bufferDeficit * -Math.expm1(-0.018 * crrtMinutes);
+  S.hco3 = clamp(nativeBicarbonate + dialysisBuffer + crrtBuffer, 1, 40);
   S.ph = computePh(S);
 
   /* ---------- 16. 意识 ---------- */

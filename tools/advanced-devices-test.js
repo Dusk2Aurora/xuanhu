@@ -194,14 +194,17 @@ function roundTrip(S) {
   act(treated, 'crrt');
   E.ACTIONS.dialysis.apply(treated);
   assert.equal(treated.dialysisUntil, -1);
-  const intermittent = bed();
+  const intermittent = bed(fields);
   E.ACTIONS.dialysis.apply(intermittent);
   assert.equal(E.advancedDeviceAction(intermittent, 'crrt', true).ok, false);
   assert.equal(intermittent.cost, 0);
-  for (const S of [control, treated]) run(S, 30 * 60);
+  for (const S of [control, treated, intermittent]) run(S, 30 * 60);
   assert.ok(treated.k < control.k - 0.5 && treated.hco3 > control.hco3 + 1);
   assert.ok(treated.cr < control.cr - 20 && treated.bun < control.bun - 1);
-  assert.ok(treated.vol < control.vol && treated.renalFactor === fields.renalFactor);
+  assert.ok(intermittent.cr < treated.cr && intermittent.bun < treated.bun);
+  assert.ok(intermittent.hco3 > control.hco3 + 1 && intermittent.hco3 < 24);
+  assert.ok(intermittent.vol < treated.vol && treated.vol < control.vol);
+  for (const S of [intermittent, treated]) close(S.renalFactor, fields.renalFactor);
   assert.deepEqual(E.advancedDischargeBlockers(treated), ['仍在使用 CRRT，撤除后需重新评估']);
   act(treated, 'crrt', false);
   assert.match(E.dischargeCheck(treated).reasons.join('；'), /CRRT 撤除后需连续留观 30/);
@@ -216,15 +219,38 @@ function roundTrip(S) {
 }
 
 {
+  for (const na of [122, 154]) {
+    const fields = { na, cl: 119, ca: 0.95, vol: 4, lungWater: 0.4 };
+    const control = bed(fields);
+    const intermittent = bed(fields);
+    const continuous = bed(fields);
+    E.ACTIONS.dialysis.apply(intermittent);
+    act(continuous, 'crrt');
+    for (const S of [control, intermittent, continuous]) E.tick(S, 60);
+    for (const S of [intermittent, continuous]) {
+      close(S.vol, control.vol);
+      close(S.uo, control.uo);
+      close(S.gfr, control.gfr);
+      close(S.na - control.na, Math.sign(140 - na) * 6 / (24 * 60));
+      assert.ok(S.cl < control.cl && S.ca > control.ca);
+    }
+    assert.ok(intermittent.cl < continuous.cl && continuous.ca < intermittent.ca);
+  }
+}
+
+{
   const id = 'crrt';
-  const fields = { renalFactor: 0.2, cr: 310, bun: 19, k: 6.6, hco3: 16, interstitium: 13, vol: 5.3, lungWater: 0.4 };
+  const fields = {
+    renalFactor: 0.2, cr: 310, bun: 19, k: 6.6, hco3: 16, interstitium: 13, vol: 5.3, lungWater: 0.4,
+    na: 129, cl: 92, ca: 1.6,
+  };
   const control = bed(fields);
   const paused = bed(fields);
   act(paused, id);
   assert.match(E.advancedDeviceReadings(paused, id), /血钾 待查.*肌酐 待查/);
   act(paused, id, 'trial');
   for (const S of [control, paused]) run(S, 120);
-  for (const field of ['k', 'cr', 'bun', 'hco3', 'vol']) close(paused[field], control[field]);
+  for (const field of ['k', 'cr', 'bun', 'hco3', 'vol', 'na', 'cl', 'ca']) close(paused[field], control[field]);
   assert.match(E.advancedDischargeBlockers(paused).join(), /CRRT/);
   assert.equal(E.advancedDevice(paused, id).seconds, 120);
   close(paused.deviceRunningCost, 15);
@@ -233,6 +259,7 @@ function roundTrip(S) {
   act(loaded, id, 'restore');
   for (const S of [control, loaded]) run(S, 120);
   assert.ok(loaded.k < control.k && loaded.cr < control.cr && loaded.vol < control.vol && loaded.hco3 > control.hco3);
+  assert.ok(loaded.na > control.na && loaded.cl > control.cl && loaded.ca < control.ca);
   assert.equal(loaded.deviceSetupCost, 3500);
   act(loaded, id, 'trial');
   act(loaded, id, false);
@@ -453,7 +480,7 @@ function roundTrip(S) {
 }
 
 {
-  const fields = { renalFactor: 0.25, hco3: 16, cr: 310, bun: 19 };
+  const fields = { renalFactor: 0.25, hco3: 16, cr: 310, bun: 19, na: 128, cl: 113, ca: 1.5 };
   const control = bed(fields);
   const intermittent = bed(fields);
   const continuous = bed(fields);
@@ -479,11 +506,60 @@ function roundTrip(S) {
   for (const S of [control, intermittent, continuous, loaded]) advanceTo(S, 623);
   assert.ok(intermittent.hco3 > control.hco3 + 6 && intermittent.hco3 <= 24);
   assert.ok(intermittent.ph < 7.45 && Math.abs(intermittent.hco3 - continuous.hco3) < 1);
-  for (const field of ['hco3', 'ph', 'k', 'cr', 'bun']) close(loaded[field], intermittent[field]);
+  for (const field of ['hco3', 'ph', 'k', 'cr', 'bun', 'na', 'cl', 'ca']) close(loaded[field], intermittent[field]);
   for (const S of [intermittent, loaded]) {
     assert.deepEqual(S.log.filter(([, text]) => text.includes('血液透析已结束')).map(entry => entry[3]),
       [395 * 60, 623 * 60]);
   }
+}
+
+{
+  const spec = CASEGEN.generate(7, 43, ['dabigatranBleed']);
+  const make = () => {
+    const S = E.create(spec, identity);
+    E.setBleedingRate(S, 'bleed', 0);
+    return S;
+  };
+  const control = make();
+  const intermittent = make();
+  const continuous = make();
+  const paused = make();
+  E.ACTIONS.dialysis.apply(intermittent);
+  act(continuous, 'crrt');
+  act(paused, 'crrt');
+  act(paused, 'crrt', 'trial');
+  const patients = [control, intermittent, continuous, paused];
+  for (const S of patients) {
+    for (let i = 0; i < 180; i++) {
+      E.tick(S, 10);
+      CASEGEN.step(S, 10, E);
+    }
+    assert.equal(S.death, null);
+    E.orderTest(S, 'coag');
+  }
+  close(paused.dabigatranLoad, control.dabigatranLoad);
+  close(intermittent.dabigatranLoad / control.dabigatranLoad, Math.exp(-Math.LN2 * 30 / 240));
+  close(continuous.dabigatranLoad / control.dabigatranLoad, Math.exp(-Math.LN2 * 30 / 3600));
+  assert.ok(intermittent.coag > continuous.coag && continuous.coag > control.coag);
+  for (const S of patients) {
+    run(S, E.TESTS.coag.min * 60);
+    E.pollTests(S);
+  }
+  const thrombinTime = S => E.reports(S, 'coag').at(-1).values.thrombinTime;
+  assert.equal(thrombinTime(paused), thrombinTime(control));
+  assert.ok(thrombinTime(intermittent) < thrombinTime(continuous) && thrombinTime(continuous) < thrombinTime(control));
+}
+
+{
+  const S = bed({ cl: 118, ca: 0.95 });
+  const retention = Math.exp(-Math.LN2 * (20 / 60) / 90);
+  S.dialysisUntil = 20;
+  E.tick(S, 30);
+  close(S.cl, 103 + (118 - 103) * retention);
+  close(S.ca, 1.2 + (0.95 - 1.2) * retention);
+  E.tick(S, 30);
+  close(S.cl, 103 + (118 - 103) * retention);
+  close(S.ca, 1.2 + (0.95 - 1.2) * retention);
 }
 
 {

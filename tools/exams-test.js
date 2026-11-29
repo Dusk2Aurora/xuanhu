@@ -25,6 +25,33 @@ const finish = (S, type) => {
   return report;
 };
 const reportText = report => report.rows.map(({ label, value }) => label + ' ' + value).join('\n');
+for (const allergic of [false, true]) {
+  let S = healthy();
+  if (allergic) S.traits = [{ id: 'pcn_allergy' }];
+  const id = 'penicillin_skin';
+  const ready = E.orderTest(S, id);
+  assert.equal(ready, 20 * 60);
+  assert.equal(E.orderTest(S, id), ready);
+  assert.equal(S.cost, E.TESTS[id].cost);
+  S = restore(S);
+  S.t = ready - 1;
+  E.pollTests(S);
+  assert.equal(E.reports(S, id).length, 0);
+  S.t = ready;
+  E.pollTests(S);
+  const report = E.reports(S, id)[0];
+  assert.equal(report.values.penicillinSkinPositive, Number(allergic));
+  assert.equal(report.sampledAt, 0);
+  assert.equal(report.reportedAt, ready);
+  assert.equal(E.orderTest(S, id), null);
+  assert.equal(S.given.length, 0);
+}
+{
+  const S = healthy();
+  S.intake = { known: [{ section:'allergies', text:'β-内酰胺过敏' }] };
+  assert.equal(E.orderTest(S, 'penicillin_skin'), null);
+  assert.equal(S.cost, 0);
+}
 {
   const S = healthy();
   const cbc = hb => {

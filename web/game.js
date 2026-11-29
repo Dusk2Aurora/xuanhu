@@ -1156,6 +1156,27 @@ function refreshInfusions(patient) {
 
 
 /* 选完药 → 选途径 + 调剂量（允许给错、给过量） */
+function refreshDrugSkinTest(patient, button) {
+  const id = button.dataset.skinTest;
+  const test = E.TESTS[id], order = patient.tests[id];
+  const status = $('#skinTestStatus');
+  const blocked = test.unavailable(patient);
+  button.disabled = !!order || !!blocked;
+  let text;
+  if (order?.done) {
+    const sample = patient.labSnap?.[id]?.s;
+    const result = sample?.penicillinSkinPositive;
+    text = result === 1 ? '皮试阳性，应避用青霉素类并评估替代药物。'
+      : result === 0 ? '皮试阴性，给药后仍需观察过敏反应。' : '皮试已回报，请查阅报告。';
+    if (blocked && result === 0) text += ' ' + blocked;
+  } else if (order) {
+    text = `观察中，剩余 ${Math.max(0, Math.ceil((order.readyAt - patient.t) / 60))} 模拟分钟。`;
+  } else {
+    text = blocked || `请先核对过敏史。皮试 ${test.min} 模拟分钟后判读，费用 ${money(test.cost)}。`;
+  }
+  if (status.textContent !== text) status.textContent = text;
+}
+
 function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', returnAfterApply = false, initialRoute } = {}) {
   const routes = (it.routes && it.routes.length) ? it.routes : [{ r: it.route, d: it.dose, on: it.onset, du: it.dur }];
   const pausedPumpRate = () => patient.pumps?.[it.id]?.pausedRate || 0;
@@ -1224,6 +1245,8 @@ function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', r
           ${it.note ? '<br>' + escapeHtml(it.note) : ''}
           ${it.clinicalNote ? '<br>临床提示（当前模拟未覆盖） · ' + escapeHtml(it.clinicalNote) : ''}
         </div>
+        ${it.skinTest ? `<div class="note"><button type="button" class="pill" data-skin-test="${it.skinTest}">青霉素皮试</button>
+          <p id="skinTestStatus" role="status"></p></div>` : ''}
         <button id="dGo" class="pill" ${sameRate ? 'disabled' : ''} style="width:100%;padding:14px;font-size:16px;font-weight:700;cursor:${sameRate ? 'default' : 'pointer'};background:${over ? 'var(--danger-bg)' : 'var(--card)'}">
           ${order}
         </button>
@@ -1232,6 +1255,18 @@ function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', r
       </div>`;
 
     $('#drugBack').onclick = () => { if (isCurrentPatient(patient)) back(); };
+    const skinButton = $('#sheetList [data-skin-test]');
+    if (skinButton) {
+      refreshDrugSkinTest(patient, skinButton);
+      skinButton.onclick = () => {
+        if (!skinButton.isConnected || !isCurrentPatient(patient) || !hasCurrentWard()) return;
+        if (E.orderTest(patient, it.skinTest) != null) {
+          checkBudget();
+          saveGame();
+        }
+        refreshDrugSkinTest(patient, skinButton);
+      };
+    }
     $('#sheetList').querySelectorAll('[data-ri]').forEach(el => {
       el.addEventListener('click', () => { ri = +el.dataset.ri; dose = routeDose(routes[ri]); render(); });
     });
@@ -1940,7 +1975,7 @@ function refreshDischargeAssessment(patient, assessment) {
 }
 
 function testRows(patient, group) {
-  return Object.entries(E.TESTS).filter(([, test]) => test.group === group).map(([id, t]) => ({
+  return Object.entries(E.TESTS).filter(([, test]) => test.group === group && !test.medicationOnly).map(([id, t]) => ({
     n: t.name, tag: patient.tests[id] && !patient.tests[id].done ? '待出报告' : t.min + ' min',
     related: E.reports(patient, id).length
       ? { label: '查看上次报告', run: () => openReportType(patient, id) } : null,
@@ -2591,6 +2626,8 @@ function renderHUD() {
   if ($('#sheet').classList.contains('on')) {
     const panel = $('#sheetTitle').dataset;
     if (panel.view === 'access') refreshAccessSheet(S);
+    const skinButton = $('#sheetList [data-skin-test]');
+    if (skinButton) refreshDrugSkinTest(S, skinButton);
     const accessTag = $('#sheetList [data-access-summary]');
     if (accessTag) {
       const summary = accessSummary(S);
@@ -3732,7 +3769,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.59.4';
+const APP_VERSION = '1.59.5';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -4795,6 +4832,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.59.5', notes: ['阿莫西林、哌拉西林他唑巴坦的用药卡可开青霉素皮试。观察进度与报告按床位保存。'] },
   { v: '1.59.4', notes: ['失败结算后可重开同一病例。输注记录中，血制品已输量显示两位小数，液体按整毫升显示。'] },
   { v: '1.59.3', notes: ['床旁心电图和十二导联报告新增低钾、心包积液压塞和地高辛负荷相关表现，可随治疗复查变化。'] },
   { v: '1.59.2', notes: ['网页版按发布版本加载游戏脚本，修复更新后仍显示旧版的问题。'] },

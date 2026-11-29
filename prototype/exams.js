@@ -35,7 +35,17 @@ const EXAMS = {
 
 const ABG_FIELDS = ['ph', 'paco2', 'pao2', 'hco3', 'lac', 'k'];
 
+function penicillinSkinTestBlocker(S) {
+  if (S.penicillinReaction || S.intake?.known?.some(fact => fact.section === 'allergies' && /青霉素|β-内酰胺/.test(fact.text))) {
+    return '本床已有青霉素类过敏记录，应避用相关药物。';
+  }
+  if (S.anaphyl > 0.25) return '当前过敏反应尚未平稳，暂缓皮试。';
+  return '';
+}
+
 const TESTS = {
+  penicillin_skin: { group: 'targeted', medicationOnly: true, name: '青霉素皮试', min: 20, cost: 10,
+    fields: ['penicillinSkinPositive'], canOrder: S => !S.tests?.penicillin_skin && !penicillinSkinTestBlocker(S), unavailable: penicillinSkinTestBlocker },
   glucose: { group: 'urgent', name: '指尖血糖', min: 1, cost: 10, fields: ['glu'], desc: '快速筛查血糖异常，可复测变化。' },
   ketones: { group: 'urgent', name: '床旁血酮', min: 3, cost: 30, fields: [], desc: '记录模拟的定性血酮结果，结合血糖、血气与渗透压鉴别。' },
   ecg: { group: 'urgent', reportKind: 'ecg', name: '12 导联心电图', min: 5, cost: 40,
@@ -367,6 +377,12 @@ function advanceTroponin(S, minutes) {
 
 function targetedSample(S, type, sample, E) {
   switch (type) {
+    case 'penicillin_skin': {
+      const positive = (S.traits || []).some(trait => trait.id === 'pcn_allergy');
+      sample.penicillinSkinPositive = Number(positive);
+      return [row('皮试判读', positive ? '阳性，局部皮丘扩大伴红晕' : '阴性，局部皮丘无明显扩大', positive && '异常'),
+        row('用药提示', positive ? '应避用青霉素类并评估替代药物。' : '仍需核对过敏史并观察给药反应。')];
+    }
     case 'troponin':
       sample.troponin = rounded(S.troponin ?? (4 + (S.reperfused ? 0.18 : Math.max(S.stemi || 0, S.coronaryIschemia || 0)) * 18));
       return labRows(type, sample);

@@ -15,7 +15,8 @@ const TRAITS = [
     onDrug(S, sub, dose) {
       if (!['amoxicillin', 'ceftriaxone', 'piperacillin', 'meropenem'].includes(sub.id)) return null;
       S.anaphyl = clamp((S.anaphyl || 0) + 0.85, 0, 1);
-      S.log.push([E_fmt(S.t), `过敏反应：${sub.n} 触发过敏性休克`, 'bad']);
+      if (sub.skinTest === 'penicillin_skin') S.penicillinReaction = true;
+      S.log.push([E_fmt(S.t), `过敏反应：${sub.n} 触发过敏性休克`, 'bad', S.t]);
       return 'anaphylaxis';
     },
   },

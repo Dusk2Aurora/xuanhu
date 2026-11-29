@@ -144,7 +144,7 @@ const DRUGS = [
   ['propafenone','普罗帕酮',   '抗心律失常',70,'mg', 38, { r:'静推', on:5, du:180, e:{hr:-8, sv:-0.03}, note:'用于部分房性心律失常。' }],
   ['pethidine', '哌替啶',      '阿片',     50,'mg',  26, { r:'肌注', on:15, du:180, e:{rr:-3, gcs:-1, svr:-0.2}, note:'短效阿片镇痛；留意呼吸抑制。' }],
   ['etamsylate','酚磺乙胺',    '止血药',   0.5,'g',  32, { e:{coag:+0.06}, note:'用于部分出血的辅助止血。' }],
-  ['amoxicillin','阿莫西林',   '抗菌药',   1, 'g',   14, { r:'口服', on:45, du:480, e:{infection:-0.45}, note:'用于敏感细菌感染。' }],
+  ['amoxicillin','阿莫西林',   '抗菌药',   1, 'g',   14, { r:'口服', on:45, du:480, skinTest:'penicillin_skin', e:{infection:-0.45}, note:'用于敏感细菌感染。' }],
   ['prednisone','泼尼松',      '糖皮质激素',30, 'mg',  10, { r:'口服', on:60, du:720, e:{glu:+1.4}, note:'抗炎；可升高血糖。' }],
   ['ambroxol', '氨溴索',       '祛痰',     30, 'mg',   12, { r:'静推', on:15, du:240, note:'降低痰液黏稠度，帮助咳痰。' }],
   ['bromhexine','溴己新',      '祛痰',     8,  'mg',    8, { r:'口服', on:30, du:300, note:'口服化痰，用于痰液黏稠。' }],
@@ -175,7 +175,7 @@ const DRUGS = [
   ['meropenem','美罗培南',     '抗菌药',   1,  'g',      220,{ e:{infection:-1.20}, note:'广谱碳青霉烯，可用于部分耐药感染。' }],
   ['vancomycin','万古霉素',    '抗菌药',   1,  'g',      160,{ e:{infection:-0.70, cr:+4}, adverse:{threshold:2, eff:{cr:+35}}, note:'抗菌；蓄积增加肾损伤风险。' }],
   ['levofloxacin','左氧氟沙星','抗菌药',   500,'mg',     48, { e:{infection:-0.60}, note:'喹诺酮类；与华法林合用需留意出血。' }],
-  ['piperacillin','哌拉西林他唑巴坦','抗菌药',4.5,'g',   180,{ e:{infection:-1.00}, note:'广谱复方抗生素，覆盖部分铜绿假单胞菌。' }],
+  ['piperacillin','哌拉西林他唑巴坦','抗菌药',4.5,'g',   180,{ skinTest:'penicillin_skin', e:{infection:-1.00}, note:'广谱复方抗生素，覆盖部分铜绿假单胞菌。' }],
 
   /* —— 镇痛 / 镇静 / 精神 —— */
   ['morphine', '吗啡',         '阿片',     5,  'mg',     12, { note:'用于重度疼痛；留意呼吸抑制。' }],
@@ -545,6 +545,7 @@ function build() {
       eff: e,
       ...(adverse ? { adverse } : {}),
       note: o.note || '',
+      ...(o.skinTest ? { skinTest: o.skinTest } : {}),
       ...(o.clinicalNote ? { clinicalNote: o.clinicalNote } : {}),
       kind: 'drug',
       ...(o.rescue ? { rescue: true } : {}),

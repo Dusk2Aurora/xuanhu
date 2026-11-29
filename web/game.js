@@ -1734,6 +1734,7 @@ function openReportType(patient, type) {
   if (reports.length > 1) rows.push(['此前记录', reports.slice(0, -1).reverse()
     .map(report => reportDetails(report, report.name + ' · ' + caseTime(report.sampledAt))).join('')]);
   openDetail(latest.name, patient.patient.name, rows, '');
+  $('#detail').dataset.view = 'report-type';
 }
 
 function performExam(patient, id) {

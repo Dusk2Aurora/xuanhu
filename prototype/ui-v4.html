@@ -460,7 +460,23 @@ button.drow:disabled { opacity: .7; cursor: default; }
 .detail dd { margin: 0; overflow-wrap: anywhere; }
 .detail .warn { padding: 9px 11px; border-radius: 8px; background: var(--danger-bg); color: var(--red); white-space: pre-wrap; }
 .detail .warn.eligible { background: var(--subtle); color: var(--green); }
-.detail .x { position: absolute; top: 6px; right: 6px; }
+/* Keep the existing card scroll position for report refresh and keyboard navigation. */
+.detail .detail-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--card);
+}
+.detail .detail-heading h4 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 540px) {
+  #detail[data-view="reports"] #dKv,
+  #detail[data-view="report-type"] #dKv { grid-template-columns: minmax(0, 1fr); }
+  #detail details[data-report-id] dl { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+}
 #detail[data-view="operation-log"] .card, #detail[data-view="infusions"] .card { width: min(560px, 100%); }
 #detail[data-view="operation-log"] #dKv {
   max-height: 58vh; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none;
@@ -1030,8 +1046,10 @@ button.drow:disabled { opacity: .7; cursor: default; }
 
 <div class="detail" id="detail" role="dialog" aria-modal="true" aria-labelledby="dName">
   <div class="card">
-    <button class="x" id="detailX" type="button" aria-label="关闭">×</button>
-    <h4 id="dName"></h4>
+    <div class="detail-heading">
+      <h4 id="dName"></h4>
+      <button class="x" id="detailX" type="button" aria-label="关闭">×</button>
+    </div>
     <div class="sub" id="dSub"></div>
     <dl id="dKv"></dl>
     <div class="warn" id="dWarn"></div>

@@ -1,6 +1,7 @@
 """Build the static deployment or synchronize the checked-in web preview."""
 import argparse
 import json
+import re
 import shutil
 import sys
 
@@ -37,6 +38,7 @@ def build(github_pages=False):
         for directory, release_root in ((DEPLOY, "./"), (DEPLOY / "web", "../")):
             if name == "index.html":
                 html = source.read_text(encoding="utf-8")
+                html = re.sub(r'((?:src|href)="(?:\./)?[\w.-]+\.(?:js|css))"', rf'\g<1>?v={release}"', html)
                 meta = f'<meta name="xuanhu-release-root" content="{release_root}">'
                 (directory / name).write_text(html.replace("</head>", meta + "\n</head>", 1), encoding="utf-8")
             else:

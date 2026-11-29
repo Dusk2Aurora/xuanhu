@@ -52,8 +52,8 @@ def build_download_page(ver, apk, github_pages=False):
   <div class="card">
     <h2>网页版</h2>
     <p>不用安装，手机或电脑浏览器打开就能玩，进度存在本机。发给朋友最省事的就是发这个链接。</p>
-    <a class="btn primary" href="./web/">开始游戏</a>
-    <a class="btn ghost" href="./xuanhu-single.html" download>下载离线 HTML</a>
+    <a class="btn primary" href="./web/?v={ver}">开始游戏</a>
+    <a class="btn ghost" href="./xuanhu-single.html?v={ver}" download>下载离线 HTML</a>
   </div>
 
   {android}

@@ -3689,7 +3689,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.59.1';
+const APP_VERSION = '1.59.2';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -3852,7 +3852,7 @@ async function checkUpdate() {
       (apkUrl ? '<a href="' + escapeHtml(apkUrl) + '" target="_blank" class="pill" style="flex:1;padding:11px;text-align:center;text-decoration:none;border-radius:12px">下载 APK</a>' : '') +
     '</div>' +
     '<div style="padding:0 14px 16px">' +
-      '<a href="' + usedBase + '/web/" target="_blank" class="pill" style="display:block;padding:11px;text-align:center;text-decoration:none;border-radius:12px">打开在线版（永远最新）</a>' +
+      '<a href="' + escapeHtml(usedBase) + '/web/?v=' + encodeURIComponent(info.version) + '" target="_blank" class="pill" style="display:block;padding:11px;text-align:center;text-decoration:none;border-radius:12px">打开最新在线版</a>' +
     '</div>';
 }
 
@@ -4745,6 +4745,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.59.2', notes: ['网页版按发布版本加载游戏脚本，修复更新后仍显示旧版的问题。'] },
   { v: '1.59.1', notes: ['精简六级难度说明，首页入口统一为「难度设置」。'] },
   { v: '1.59.0', notes: [
     '第 6 级「急诊首诊」新增 6 种心内科病例，包括快速房颤、房室结折返性心动过速、三度房室传导阻滞、单形性室速、非 ST 段抬高型心梗及下壁心梗伴右室受累。',

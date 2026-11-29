@@ -2447,9 +2447,9 @@ function advancePhysiology(S, dtSec) {
   if (S.circulationStableSince != null && !circulationStable(S, bp(S))) S.circulationStableSince = null;
   const dtMin = dtSec / 60;
   advanceCompressions(S, dtSec);
-  const inArrest = S.rhythm !== 'sinus';
-  const inAsystole = S.rhythm === 'asystole';
-  if (inArrest) applyArrestPhysiology(S);
+  const rhythmAtStepStart = S.rhythm;
+  const inAsystole = rhythmAtStepStart === 'asystole';
+  if (rhythmAtStepStart !== 'sinus') applyArrestPhysiology(S);
   const pleuralLoad = clamp(S.tensionPTX || 0, 0, 1);
   const thyroidDepression = clamp(S.myxedemaSeverity || 0, 0, 1);
   const previousTime = S.t;
@@ -2635,6 +2635,8 @@ function advancePhysiology(S, dtSec) {
       }
     }
   }
+  // 静滴首剂可触发室颤，后续生命体征按给药后的节律计算。
+  const inArrest = S.rhythm !== 'sinus';
   if (S.tca > 0 && !S.tags.includes('tca')) S.tca *= Math.exp(-dtMin / 30);
   applyAdverseEffects(S, adverseExposures, drugMod, dtMin);
   /* 药物相互作用：体征随当前重叠浓度变化，其他效应按每段重叠暴露累计并封顶。 */
@@ -3128,7 +3130,7 @@ function advancePhysiology(S, dtSec) {
   PE_INTERVENTION.advance(S, resolveProcedure);
 
   /* ---------- 17. 心律 ---------- */
-  evaluateRhythm(S, dtMin);
+  if (S.rhythm === rhythmAtStepStart) evaluateRhythm(S, dtMin);
   if (inAsystole) evaluateAsystole(S, dtMin, nativeSv, arrestEpinephrine);
   ADVANCED.monitor(S);
   if (temperatureDevice === 'aorticBypass') ADVANCED.trackAorticStability(S, aorticPerfusionStable(S));

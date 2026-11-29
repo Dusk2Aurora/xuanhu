@@ -292,6 +292,9 @@ async function assertWardElapsed(page, expectedSeconds) {
 }
 
 async function testNoPause(page) {
+  const night = page.locator('#lobby [data-mode="night"]');
+  await night.click();
+  assert.equal(await night.getAttribute('aria-pressed'), 'true');
   await startPatient(page);
   await startPatient(page, false);
   const pause = page.locator('#pause');

@@ -3620,7 +3620,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.57.10';
+const APP_VERSION = '1.58.0';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -4671,8 +4671,11 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
-  { v: '1.57.10', notes: [
+  { v: '1.58.0', notes: [
     '夜间模式仅切换配色，病程按所选倍速推进。改善给药、会诊和术语表等界面的文字对比度。',
+    '手机查看多次检查报告时，采样时间和结果有更多空间，滚动后仍能关闭报告。',
+    '修正按体重给药、泵药相互作用和阿片拮抗期间的药效判定；复核透析、体温控制、低氧读档和共病病程。',
+    '重复开通已再通的冠脉会提示当前状态；无效会诊码会说明导入失败。',
   ] },
   { v: '1.57.9', notes: [
     '修正 Pages 版本清单中的网页与离线版路径。下载页会说明本站是否附带 APK，并在需要时提供 Netlify 安卓下载入口。',

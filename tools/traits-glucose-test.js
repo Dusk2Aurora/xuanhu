@@ -126,6 +126,22 @@ for (const id of ['aspirin', 'vitamin_k', 'furosemide', 'acetaminophen']) {
   assert.equal(S.events.filter(e => e.id === 'vf').length, 1);
 }
 
+/* 静滴首剂触发室颤时，同一拍须保留停搏后的生命体征。 */
+{
+  const S = bed('sepsis', ['long_qt']);
+  assert.equal(E.give(S, 'levofloxacin', 500, '口服'), 500);
+  assert.equal(E.give(S, 'levofloxacin', 500, '静滴'), 500);
+  assert.equal(S.rhythm, 'sinus');
+  E.tick(S, 1);
+  assert.equal(S.rhythm, 'vf');
+  assert.equal(S.arrests, 1);
+  assert.equal(S.events.find(e => e.id === 'vf')?.t, S.t);
+  assert.deepEqual([S.hr, S.sv, S.co, S.rr, S.spontaneousRr, S.gcs], [0, 0, 0, 0, 0, 3]);
+  assert.equal(S._vfMin, 0);
+  E.tick(S, 1);
+  assert.ok(S._vfMin > 0);
+}
+
 /* 过敏负荷随肾上腺素剂量有序下降，开单即停的输注没有作用。 */
 {
   function allergy() {

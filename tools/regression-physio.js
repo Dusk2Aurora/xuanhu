@@ -1741,6 +1741,46 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
   assert.deepEqual(recurrent.events.filter(event => event.id === 'condition-critical-shock').map(event => event.t),
     [firstWindow.phaseSince, recurrent.t]);
 
+  const supportedArrest = makeBed();
+  supportedArrest.vol = 2.4;
+  supportedArrest.insult.shock = 30;
+  E.tick(supportedArrest, 1);
+  assert.equal(supportedArrest.criticalCondition?.id, 'shock');
+  const beforeArrest = supportedArrest.criticalCourses.shock;
+  const beforeArrestDeadline = beforeArrest.deadline;
+  for (const id of ['dysoxia', 'hypox', 'icp']) supportedArrest.criticalCourses[id] = { ...beforeArrest };
+  supportedArrest.rhythm = 'pulseless_vt';
+  supportedArrest.icp = 1.5;
+  E.ACTIONS.intubate.apply(supportedArrest);
+  advance(supportedArrest, 40);
+  assert.ok(supportedArrest.sao2 >= 0.75 && supportedArrest.co === 0);
+  for (const id of ['shock', 'dysoxia', 'hypox', 'icp']) {
+    assert.equal(supportedArrest.criticalCourses[id].deadline, beforeArrestDeadline + 40,
+      '无灌注时暂停已有窗口，气管插管后的饱和度估算不解除低氧窗口');
+  }
+  supportedArrest.vol = 4.5;
+  assert.equal(E.advancedDeviceAction(supportedArrest, 'vaEcmo', true).ok, true);
+  advance(supportedArrest, 20);
+  assert.equal(supportedArrest.criticalCourses.shock.deadline, beforeArrestDeadline + 60);
+  advance(supportedArrest, 20);
+  assert.ok(!E.hasPulse(supportedArrest) && supportedArrest.map >= 45 && supportedArrest.co > 0);
+  for (const id of ['shock', 'dysoxia', 'hypox']) {
+    assert.equal(supportedArrest.criticalCourses[id].deadline, null, '持续纠正对应指标后解除原终末窗口');
+  }
+  assert.equal(supportedArrest.criticalCourses.icp.deadline, beforeArrestDeadline + 80);
+  supportedArrest.icp = 0.65;
+  advance(supportedArrest, 40);
+  assert.equal(supportedArrest.gcs, 3);
+  assert.equal(supportedArrest.spontaneousRr, 0);
+  assert.equal(supportedArrest.criticalCourses.icp.deadline, null, '骤停期间用颅压判断中枢窗口是否解除');
+  E.ACTIONS.defib.apply(supportedArrest);
+  assert.equal(supportedArrest.rhythm, 'sinus');
+  assert.equal(E.advancedDeviceAction(supportedArrest, 'vaEcmo', false).ok, true);
+  supportedArrest.vol = 1;
+  E.tick(supportedArrest, 1);
+  assert.equal(supportedArrest.criticalCondition?.id, 'shock');
+  assert.equal(supportedArrest.criticalCondition.deadline, supportedArrest.t + 120, '自主循环恢复后再发休克时开启完整窗口');
+
   const acidosis = makeBed({ hco3: 6 });
   acidosis.insult.acid = 2.25;
   E.tick(acidosis, 1);

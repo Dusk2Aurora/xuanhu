@@ -678,6 +678,7 @@ function roundTrip(S) {
   const resumed = roundTrip(briefSupport);
   act(resumed, 'vaEcmo', false);
   run(resumed, 19);
+  assert.equal(resumed.arrestPerfusionRelapsedAt, null, '短暂充分灌注不产生复发事件');
   E.tick(resumed, 1);
   assert.equal(resumed.death?.t, 105, '短暂有效灌注暂停原有抢救窗口，撤机后继续计时');
   assert.equal(resumed.arrestStartedAt, 0);
@@ -688,16 +689,63 @@ function roundTrip(S) {
   run(lastingSupport, 120);
   assert.equal(E.hasPulse(lastingSupport), false, '体外循环持续时仍无自主循环');
   const saved = JSON.parse(JSON.stringify({ ...lastingSupport, cas: undefined }));
-  const legacySave = { ...saved };
+  const legacySave = structuredClone(saved);
   delete legacySave.arrestLowPerfusionSeconds;
   delete legacySave.arrestStablePerfusionSeconds;
   for (const S of [restore(lastingSupport, saved), restore(lastingSupport, legacySave)]) {
     act(S, 'vaEcmo', false);
-    run(S, 89);
+    run(S, 1);
+    assert.equal(S.arrestPerfusionRelapsedAt, 191);
+    const next = roundTrip(S);
+    assert.equal(next.arrestPerfusionRelapsedAt, 191, '读档保留灌注复发时间');
+    run(S, 88);
     E.tick(S, 1);
     assert.equal(S.death?.t, 280, '持续充分灌注后撤机，保留完整抢救窗口');
     assert.equal(S.arrestStartedAt, 0);
+    assert.deepEqual(S.events.filter(event => event.id === 'arrest-perfusion-relapsed').map(event => event.t), [191]);
+    assert.ok(S.log.some(([, message]) => message === '循环灌注再次下降，请立即复评中央脉搏和循环支持。'));
   }
+
+  act(lastingSupport, 'vaEcmo', false);
+  const justWithdrawn = roundTrip(lastingSupport);
+  run(justWithdrawn, 1);
+  assert.equal(justWithdrawn.arrestPerfusionRelapsedAt, 191, '撤机后首拍前存档仍能记录低灌注复发');
+  const justWithdrawnSave = JSON.parse(JSON.stringify({ ...lastingSupport, cas: undefined }));
+  delete justWithdrawnSave.arrestLowPerfusionSeconds;
+  delete justWithdrawnSave.arrestStablePerfusionSeconds;
+  const legacyJustWithdrawn = restore(lastingSupport, justWithdrawnSave);
+  run(legacyJustWithdrawn, 1);
+  assert.equal(legacyJustWithdrawn.arrestPerfusionRelapsedAt, 191, '撤机前的稳定趋势可让旧档在首拍识别复发');
+  run(lastingSupport, 8);
+  const legacyAfterWithdrawal = JSON.parse(JSON.stringify({ ...lastingSupport, cas: undefined }));
+  delete legacyAfterWithdrawal.arrestLowPerfusionSeconds;
+  delete legacyAfterWithdrawal.arrestStablePerfusionSeconds;
+  delete legacyAfterWithdrawal.arrestPerfusionRelapsedAt;
+  const afterWithdrawal = restore(lastingSupport, legacyAfterWithdrawal);
+  const sparseHistory = restore(lastingSupport, { ...structuredClone(legacyAfterWithdrawal), history: [] });
+  close(afterWithdrawal.arrestLowPerfusionSeconds, 8);
+  run(afterWithdrawal, 81);
+  E.tick(afterWithdrawal, 1);
+  assert.equal(afterWithdrawal.death?.t, 280, '撤机后保存的旧档仅计算撤机后的低灌注时间');
+
+  run(sparseHistory, 89);
+  assert.equal(sparseHistory.arrestLowPerfusionSeconds, 89, '趋势缺失的旧档保留完整抢救窗口');
+
+  const temporaryRecovery = JSON.parse(JSON.stringify({ ...briefSupport, cas: undefined }));
+  delete temporaryRecovery.arrestLowPerfusionSeconds;
+  delete temporaryRecovery.arrestStablePerfusionSeconds;
+  const migratedBriefSupport = restore(briefSupport, temporaryRecovery);
+  assert.equal(migratedBriefSupport.arrestLowPerfusionSeconds, 59, '短暂充分灌注保留首个低灌注样本至启动支持的时长');
+
+  const shockable = bed({ rhythm: 'pulseless_vt' });
+  act(shockable, 'vaEcmo');
+  run(shockable, 35);
+  act(shockable, 'vaEcmo', false);
+  run(shockable, 1);
+  assert.equal(shockable.arrestPerfusionRelapsedAt, 36);
+  E.ACTIONS.defib.apply(shockable);
+  assert.equal(shockable.rhythm, 'sinus');
+  assert.equal(shockable.arrestPerfusionRelapsedAt, null, '恢复自主循环后清空复发时间');
 }
 
 {
@@ -714,9 +762,12 @@ function roundTrip(S) {
   unknownCause._vfMin = 0;
   const legacy = restore(toxic, unknownCause);
   assert.equal(legacy.arrestStartedAt, onset, '旧档优先使用本次室颤的现场记录');
-  for (const S of [toxic, legacy]) {
+  const missingCause = structuredClone(unknownCause);
+  delete missingCause.arrestUnderlyingCause;
+  for (const [S, cause] of [[toxic, '三环类抗抑郁药过量'], [legacy, undefined], [restore(toxic, missingCause), undefined]]) {
     while (S.running && S.t < 600) E.tick(S, 1);
-    assert.equal(S.death?.underlyingCause, '三环类抗抑郁药过量');
+    assert.equal(S.death?.reason, '心脏骤停，复苏失败');
+    assert.equal(S.death.underlyingCause, cause, '保留发作时记录的病因，旧档无病因记录时维持未知');
   }
 
   const admittedInArrest = bed({ rhythm: 'pulseless_vt', ventricularRate: 190 });

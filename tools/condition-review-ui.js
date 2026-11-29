@@ -496,6 +496,38 @@ async function testArrestRhythmChange(browser) {
   });
 }
 
+async function testArrestPerfusionRelapse(browser) {
+  await withWard(browser, async page => {
+    await page.evaluate(() => {
+      const { beds, E } = window.__LIFE_GAME;
+      const patient = beds[1].S;
+      patient.rhythm = 'asystole';
+      patient.asystoleInsult = 4.1;
+      if (!E.advancedDeviceAction(patient, 'vaEcmo', true).ok) throw Error('VA-ECMO 启动失败');
+      window.advanceSimulation();
+    });
+    assert.match((await state(page)).toast, /床位 2：心静止/);
+    await page.locator('#ff').click();
+    await page.evaluate(() => {
+      for (let i = 0; i < 3; i++) window.advanceSimulation(500);
+    });
+    const supported = await state(page);
+    assert.equal(supported.selectedSpeed, '32');
+    await page.evaluate(() => {
+      const { beds, E } = window.__LIFE_GAME;
+      if (!E.advancedDeviceAction(beds[1].S, 'vaEcmo', false).ok) throw Error('VA-ECMO 停机失败');
+      window.advanceSimulation(500);
+    });
+    const alerted = await state(page);
+    assert.match(alerted.toast, /床位 2：灌注再次恶化/);
+    assert.equal(alerted.selectedSpeed, '1');
+    assert.ok(alerted.clocks.every((t, i) => Math.abs(t - supported.clocks[i] - 0.2) < 1e-7));
+    await page.locator('#ff').click();
+    const continued = await assertClockAdvance(page, alerted, 13.4);
+    assert.equal(continued.selectedSpeed, '32');
+  });
+}
+
 async function testBackgroundDeaths(browser) {
   await withWard(browser, async page => {
     await page.locator('#ff').click();
@@ -541,6 +573,7 @@ async function main() {
     await testConditionReview(browser);
     await testEmergencyAlerts(browser);
     await testArrestRhythmChange(browser);
+    await testArrestPerfusionRelapse(browser);
     await testBackgroundDeaths(browser);
     console.log('pause, glucose, condition review, emergency alerts and background death UI passed');
   } finally {

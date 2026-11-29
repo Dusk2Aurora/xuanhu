@@ -2622,11 +2622,19 @@ function collectEmergencyAlerts() {
   const alerts = [];
   for (const [index, { S: patient }] of beds.entries()) {
     if (!patient.running) continue;
+    let prefix = '';
     if (E.isArrest(patient)) {
-      if (patient._arrestAlerted === patient.rhythm) continue;
+      const relapse = patient.arrestPerfusionRelapsedAt;
+      const newRelapse = Number.isFinite(relapse) && relapse !== patient._perfusionRelapseAlertedAt;
+      if (patient._arrestAlerted === patient.rhythm && !newRelapse) continue;
       patient._arrestAlerted = patient.rhythm;
+      if (newRelapse) {
+        patient._perfusionRelapseAlertedAt = relapse;
+        prefix = '灌注再次恶化，';
+      }
     } else {
       if (patient._arrestAlerted) delete patient._arrestAlerted;
+      if (patient._perfusionRelapseAlertedAt != null) delete patient._perfusionRelapseAlertedAt;
       const condition = patient.criticalCondition;
       if (!condition) continue;
       const shown = patient._conditionAlerts ??= {};
@@ -2635,7 +2643,7 @@ function collectEmergencyAlerts() {
       if (shown[phase] === phaseSince) continue;
       shown[phase] = phaseSince;
     }
-    alerts.push({ patient, message: `床位 ${index + 1}：${bedEmergencyMessage(patient)}`, urgent: true });
+    alerts.push({ patient, message: `床位 ${index + 1}：${prefix}${bedEmergencyMessage(patient)}`, urgent: true });
   }
   return alerts;
 }
@@ -4002,7 +4010,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.60.2';
+const APP_VERSION = '1.60.3';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -5084,6 +5092,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.60.3', notes: ['修正骤停前的休克倒计时在持续恢复灌注后仍影响下一次休克的问题。', '骤停患者灌注稳定后再次恶化时，即使心律相同，也会提示床位并恢复 1×。', '修正旧存档的抢救计时与骤停病因归档。'] },
   { v: '1.60.2', notes: ['修正危重患者部分改善、稳定后复发和 VA-ECMO 撤除时的抢救计时。', '复苏后达标结算显示「复苏成功，转入监护」，沿用原有评分与成就。'] },
   { v: '1.60.1', notes: ['缩短床旁和床位列表中的危急状态标签，详细操作提示保留在告警中。'] },
   { v: '1.60.0', notes: ['严重低灌注、缺氧及中枢衰竭持续时会发出预警，快进恢复到 1×，为抢救留出时间。死亡结算分别记录直接机制与可追溯的基础病因。', '操作菜单新增独立的「高级支持」折叠分类。首次打开时所有分类收起，手动展开后保留选择。', '亚低温面板移除热射病降温快捷入口，治疗性血浆置换面板移除「查看本床报告」。', '修复术语表连续输入时搜索框失去焦点的问题。'] },

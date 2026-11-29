@@ -43,19 +43,19 @@ async function checkSpecialtyIntake(page) {
   assert.match(await admit.innerText(), /专科首诊/);
   await page.evaluate(() => {
     const generate = window.CASEGEN.generate;
-    window.CASEGEN.generate = difficulty => generate(difficulty, 3);
+    window.CASEGEN.generate = difficulty => generate(difficulty, 212);
   });
   await enterWard(page, { admit: true });
   const seventh = await admissionKey(page);
-  assert.deepEqual(seventh.cases, ['nstemi']);
-  assert.deepEqual([seventh.seed, seventh.genVersion, seventh.diff, seventh.intakeDifficulty, seventh.known], [3, 10, 7, 7, 0]);
+  assert.deepEqual(seventh.cases, ['nstemi', 'bph', 'asthma']);
+  assert.deepEqual([seventh.seed, seventh.genVersion, seventh.diff, seventh.intakeDifficulty, seventh.known], [212, 11, 7, 7, 0]);
 
   await openConsult(page);
   await page.locator('#cMake').click();
   const currentConsult = await page.locator('#cShareOut').inputValue();
   assert.match(currentConsult, /^HX2-/);
   const shared = await page.evaluate(code => window.SHARE.parse(code).data, currentConsult);
-  assert.deepEqual([shared.g, shared.d, shared.sc], [10, 7, undefined]);
+  assert.deepEqual([shared.g, shared.d, shared.sc], [11, 7, undefined]);
   await takeConsult(page, currentConsult, /第 7 级 · 专科首诊/);
   assert.deepEqual(await admissionKey(page), seventh);
 
@@ -77,7 +77,8 @@ async function checkSpecialtyIntake(page) {
 
   await openConsult(page);
   await takeConsult(page, legacyConsult, /第 6 级 · 急诊首诊/);
-  const legacy = { ...seventh, genVersion: 9, diff: 6, intakeDifficulty: 6 };
+  const legacy = { cases: ['nstemi'], name: '非 ST 段抬高型心肌梗死（NSTEMI）', seed: 3, genVersion: 9,
+    diff: 6, intakeDifficulty: 6, known: 0, patient: { name: '郑悦', sex: '女', age: 43, weight: 51, height: 159 } };
   assert.deepEqual(await admissionKey(page), legacy);
   await page.reload();
   await enterWard(page);

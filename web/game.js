@@ -4077,7 +4077,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.60.8';
+const APP_VERSION = '1.60.9';
 const releaseRoot = document.querySelector('meta[name="xuanhu-release-root"]')?.content;
 const releaseBase = releaseRoot ? new URL(releaseRoot, location.href).href.replace(/\/$/, '') : '';
 const platformName = location.protocol === 'file:' ? '离线 HTML' :
@@ -5161,6 +5161,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.60.9', notes: ['N7 专科与罕见病例可合并一至两种伴病。部分高危表现限制伴病数量，无脉室速保留单病抢救。既有床位与会诊码按原版本重建。'] },
   { v: '1.60.8', notes: ['进行中的普通血液透析可在操作菜单提前终止。确认后按实际停机时间结束净化与超滤，本次开机费保留。'] },
   { v: '1.60.7', notes: ['菜单新增分项「出院规范」。停透后区分首个观察窗内的小幅肌酐回升与后续恶化。', '胰岛素储备不足时，感染与低灌注可驱动继发产酮。床旁血酮复查、酸碱变化和结算诊断使用相应的血酮负荷。'] },
   { v: '1.60.6', notes: ['普通血透和 CRRT 均可清除尿素和肌酐、补碱、缓慢调节钠氯钙，并按容量与灌注情况超滤。', 'CRRT 回路可缓慢降温或复温，目标 36.8 ℃。试撤时暂停回路控温，合用亚低温或手术体外循环控温时遵从专用设备目标。'] },

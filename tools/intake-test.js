@@ -24,6 +24,7 @@ function clinicalCase({ genVersion, diff, init, ...spec }) {
   assert.deepEqual(new Set(G.MODULES.filter(m => G.minimumDifficulty(m) === 7).map(m => m.id)), ids);
   const v9SpecialistIds = new Set(G.MODULES.filter(m => m.since === 9).map(m => m.id));
   const seen = new Set();
+  const counts = new Set();
   for (const id of ids) {
     assert.throws(() => G.generate(5, 2, [id]), /难度 7/);
     assert.throws(() => G.generate(6, 2, [id]), /难度 7/);
@@ -36,17 +37,35 @@ function clinicalCase({ genVersion, diff, init, ...spec }) {
       const current = G.generate(difficulty, seed);
       const oldDifficulty = difficulty < 6 ? difficulty : difficulty - 1;
       const old = G.generateVersion(oldDifficulty, seed, 9);
+      const v10 = G.generateVersion(difficulty, seed, 10);
       assert.equal(current.diff, difficulty);
       assert.equal(current.init.diff, difficulty);
       if (difficulty < 7) assert.ok(current.cases.every(id => !ids.has(id)));
       else for (const id of current.cases.filter(id => ids.has(id))) seen.add(id);
-      if (current.cases.some(id => v9SpecialistIds.has(id))) assert.equal(current.cases.length, 1);
-      assert.deepEqual(current.cases, old.cases);
-      assert.deepEqual(current.patient, old.patient);
-      if (difficulty >= 6) assert.deepEqual(clinicalCase(current), clinicalCase(old));
+      if (v10.cases.some(id => v9SpecialistIds.has(id))) assert.equal(v10.cases.length, 1);
+      assert.deepEqual(v10.cases, old.cases);
+      assert.deepEqual(v10.patient, old.patient);
+      if (difficulty >= 6) assert.deepEqual(clinicalCase(v10), clinicalCase(old));
+      if (difficulty === 7 && v10.cases.some(id => ids.has(id))) {
+        assert.equal(current.cases[0], v10.cases.find(id => ids.has(id)));
+        assert.equal(new Set(current.cases).size, current.cases.length);
+        assert.ok(current.cases.slice(1).every(id => ['hypogly', 'bph', 'asthma'].includes(id)));
+        counts.add(current.cases.length);
+        if (current.init.rhythm === 'pulseless_vt') assert.equal(current.cases.length, 1);
+      } else {
+        assert.deepEqual(clinicalCase(current), clinicalCase(v10));
+      }
     }
   }
   assert.deepEqual(seen, ids);
+  assert.deepEqual(counts, new Set([1, 2, 3]));
+}
+
+for (const seed of [66, 76]) {
+  const S = E.create(G.generate(7, seed));
+  assert.ok(S.tags.includes('hypogly') && S.traits.some(t => t.id === 't2dm'));
+  assert.ok(S.glu < 3.9 && S.insulinLoad > 0, '保留胰岛素暴露后的实际低血糖');
+  assert.doesNotMatch(I.view(S).chief.text, /到院前大汗、反应变差/);
 }
 
 for (const module of G.MODULES) {
@@ -91,7 +110,7 @@ for (const seed of [...Array.from({ length: 64 }, (_, index) => index + 1), 915]
 
 for (const seed of [0, 1, 3]) {
   const old = E.create(G.generateVersion(6, seed, 9));
-  const seventh = E.create(G.generate(7, seed));
+  const seventh = E.create(G.generateVersion(7, seed, 10));
   const sixth = E.create(G.generate(6, seed));
   assert.deepEqual(I.view(seventh), { ...I.view(old), difficulty: 7 });
   assert.equal(E.procedureRisk(seventh, 0.1), E.procedureRisk(old, 0.1));

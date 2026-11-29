@@ -282,6 +282,7 @@ function historyFacts({ ids, history, background, medications }, traits, admissi
   for (const id of ids) {
     const observation = transportObservations[id];
     if (!observation || (!admissionCanSpeak && id === 'highK')) continue;
+    if (id === 'asthma' && facts.some(fact => fact.moduleId === id && fact.source === 'ems' && fact.section === 'prehospital')) continue;
     const text = !admissionCanSpeak && id === 'asthma' ? '转运时可闻喘鸣。' : observation[1];
     add('prehospital', text, 'ems', null, id, true);
   }
@@ -402,7 +403,8 @@ function init(S, fixedDifficulty = 1) {
   const admission = atAdmission(S);
   const admissionCanSpeak = !patientUnavailable(admission);
   const plan = planFor(S, admissionCanSpeak);
-  const criticalId = !admissionCanSpeak && admission.gcs <= 8 && plan.ids.find(id => criticalChiefs.has(id));
+  const criticalId = !admissionCanSpeak && admission.gcs <= 8 && plan.ids.find(id =>
+    criticalChiefs.has(id) && !(id === 'hypogly' && S.cas?.init?.companionHypoglycemia));
   const lead = criticalId || plan.ids[0];
   const expectedChiefSource = chiefSources[lead];
   const contacts = {

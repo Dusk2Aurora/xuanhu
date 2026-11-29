@@ -13,7 +13,7 @@
 (function (root) {
 'use strict';
 const clamp = (x,a,b)=>Math.min(b,Math.max(a,x));
-const VERSION = 10;
+const VERSION = 11;
 const HEATSTROKE_COURSE_VERSION = 8;
 const CASE_FREQUENCY_VERSION = 8;
 const SPECIALIST_CASES_VERSION = 9;
@@ -1248,8 +1248,8 @@ const incompatible = [
   ['hhs', 'hyponatremia'],
 ];
 
-function fitsEpisode(module, selected) {
-  if (selected.length && (module.standalone || selected.some(m => m.standalone))) return false;
+function fitsEpisode(module, selected, specialistAdmission = false) {
+  if (!specialistAdmission && selected.length && (module.standalone || selected.some(m => m.standalone))) return false;
   const site = module.bleedingSite || module.id;
   if (selected.some(m => (m.bleedingSite || m.id) === site)) return false;
   const ids = new Set(selected.map(m => m.id));
@@ -1261,6 +1261,40 @@ function fitsEpisode(module, selected) {
 const peBleedingCompanions = new Set(['bleed', 'trauma', 'tbi', 'spleen', 'ectopic']);
 const standalone = m => m.standalone || EMERGENCY_CASES.rescueCase(m.id);
 const reducedCaseFrequency = { heatstroke: 0.55, highK: 0.75 };
+
+// 合并接诊只加入伴病自身的异常。主病仍决定循环、意识、酸碱与原有抢救窗口。
+const companionPresentations = {
+  asthma: { name: '伴发支气管痉挛', init: { airwayResistance: 0.42 },
+    history: [[360, '病史回顾', '近几小时有喘鸣、胸闷。'], [null, '院前交接', '转运时可闻喘鸣。']] },
+  hypogly: { name: '胰岛素相关低血糖', init: { glu: 3.0, insulinLoad: 1.2, companionHypoglycemia: true } },
+  bph: { init: { uo: 0.15 } },
+};
+const singleCompanionOnly = new Set(['aorticDissection', 'aorticDissectionB', 'monomorphicVt', 'completeHeartBlock', 'tca']);
+const avoidBronchospasm = new Set(['aorticDissection', 'aorticDissectionB', 'thyroid', 'avnrt']);
+
+function specialistAdmission(main, requested, seed) {
+  const draw = mulberry32(seed ^ 0x53d27ac1);
+  const urgent = singleCompanionOnly.has(main.id) || main.init.avnrtUnstable ||
+    (EMERGENCY_CASES.rescueCase(main.id) && !main.init.standardRescueCare);
+  const max = main.init.rhythm === 'pulseless_vt' ? 0 : urgent ? 1 : 2;
+  const roll = draw();
+  const count = requested ? requested.length : Math.min(max, roll < 0.40 ? 0 : roll < 0.85 ? 1 : 2);
+  if (count > max) throw new RangeError('该专科表现的伴病数量超过上限');
+  const selected = [main];
+  for (let i = 0; i < count; i++) {
+    const demographics = demographicsFor(selected);
+    const candidates = MODULES.filter(m => Object.hasOwn(companionPresentations, m.id)
+      && !(m.id === 'asthma' && avoidBronchospasm.has(main.id))
+      && fitsDemographics(m, demographics) && fitsEpisode(m, selected, true));
+    const next = requested ? candidates.find(m => m.id === requested[i].id) : candidates[Math.floor(draw() * candidates.length)];
+    if (!next) {
+      if (requested) throw new RangeError('指定病理模块的入院病情冲突');
+      break;
+    }
+    selected.push({ ...next, ...companionPresentations[next.id], drivers: {} });
+  }
+  return selected;
+}
 
 /* 按权重抽病理：weight 越大越常见 */
 function weightedIndex(rnd, pool, genVersion, selected) {
@@ -1507,19 +1541,29 @@ function generateCase(difficulty, seed, only, genVersion) {
       primary = pickWeighted(rnd, allowed, nMods, genVersion, redraw);
     }
   }
+  // 明确指定的旧教学组合保留原入院资料，例如三环类与对乙酰氨基酚混合摄入。
+  const fusion = genVersion >= 11 && intakeDifficulty === 7 && primary.some(m => advancedCaseIds.has(m.id))
+    && (!only || primary.every(m => advancedCaseIds.has(m.id) || Object.hasOwn(companionPresentations, m.id)));
+  const requestedCompanions = fusion && only ? primary.filter(m => !advancedCaseIds.has(m.id)) : null;
+  if (fusion) {
+    const specialists = primary.filter(m => advancedCaseIds.has(m.id));
+    if (only && specialists.length > 1) throw new RangeError('同一接诊仅支持一个专科主病');
+    primary = [specialists[0]];
+  }
   if (genVersion >= SPECIALIST_CASES_VERSION && primary.length === 1 && specialistCases.includes(primary[0])) {
     primary[0] = CARDIAC_EMERGENCIES.presentation(primary[0], actualSeed);
   }
   if (genVersion >= 6 && !only && primary.length === 1 && EMERGENCY_CASES.rescueCase(primary[0].id) && rnd() < 0.78) {
     primary[0] = EMERGENCY_CASES.standardCareVariant(primary[0]) || primary[0];
   }
+  if (fusion) primary = specialistAdmission(primary[0], requestedCompanions, actualSeed);
 
   if (!primary.length) throw new RangeError('缺少有效的病理模块');
   const demographics = demographicsFor(primary);
   if (!legacy && !primary.every(m => fitsDemographics(m, demographics))) {
     throw new RangeError('指定病理模块的性别或年龄要求冲突');
   }
-  if (unified && !primary.every((m, index) => fitsEpisode(m, primary.slice(0, index)))) {
+  if (unified && !primary.every((m, index) => fitsEpisode(m, primary.slice(0, index), fusion))) {
     throw new RangeError('指定病理模块的入院病情冲突');
   }
   const heatstrokeIndex = primary.findIndex(m => m.id === 'heatstroke');

@@ -1090,6 +1090,8 @@ function create(caseId, identity = IDENTITY) {
   S.cas = C;
   S.vascularAccess = VASCULAR.createState(accessOrigin(S));
   if (root.TRAITS && C.traits) root.TRAITS.applyInit(S, C.traits, C.genVersion > 0 && C.genVersion < 4);
+  // 本次胰岛素暴露后的入院读数已包含慢性糖代谢背景，保留体质对后续胰岛素储备的影响。
+  if (C.init?.companionHypoglycemia) S.glu = C.init.glu;
   S.tags = C.tags || ({ hyperkalemia: ['highK'], dka: ['dka'], bleed: ['bleed'],
                         sepsis: ['sepsis'], opioid: ['opioid'] }[C.id] || []);
   /* 红细胞质量由初始 Hb 反推：之后 hb = rbcMass / vol（失血先丢全血、补液才稀释） */

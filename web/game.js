@@ -459,7 +459,8 @@ function renderStates() {
   }
   for (const [id, device] of Object.entries(E.ADVANCED_DEVICES)) {
     const state = E.advancedDevice(S, id);
-    if (id === 'tpe' && state.status === 'paused') out.push(device.name + '已暂停');
+    if (id === 'iabp' && state.active) out.push('IABP · ' + (state.synchronized ? state.ratio + ' 反搏' : '球囊在位，等待同步'));
+    else if (id === 'tpe' && state.status === 'paused') out.push(device.name + '已暂停');
     else if (state.active) out.push(device.name + '运行中');
   }
   if (PE_INTERVENTION.active(S)) out.push('肺动脉导管取栓中');
@@ -516,7 +517,8 @@ function renderStates() {
     if (sign) el.title = sign.finding;
     el.addEventListener('click', () => {
       const name = el.dataset.state;
-      const card = window.GLOSSARY && window.GLOSSARY.renderCard(sign?.name ?? name);
+      const term = name.startsWith('IABP · ') ? 'IABP' : sign?.name ?? name;
+      const card = window.GLOSSARY && window.GLOSSARY.renderCard(term);
       if (sign) openDetail(name, '床旁观察', [['当前所见', sign.finding], ...(card?.kv.slice(1) ?? [])], '');
       else if (card) openDetail(card.title, card.sub, card.kv, '');
       else if (window.GLOSSARY) openGlossary(name);
@@ -1585,12 +1587,18 @@ function refreshAorticOrder(patient) {
   el.textContent = monitor + ' · ' + progress;
 }
 
+function devicePlacementBlocker(patient, id) {
+  if (id === 'iabp') return E.iabpStartBlocker(patient);
+  if (id === 'ttm') return E.ttmStartBlocker(patient);
+  return '';
+}
+
 function openDeviceOrder(patient, id) {
   if (id === 'tpe') { openTpeOrder(patient); return; }
   const device = E.ADVANCED_DEVICES[id];
   const { active, phase, trial } = E.advancedDevice(patient, id);
   const thermal = id === 'ttm' || id === 'aorticBypass';
-  const startBlocker = id === 'ttm' && !active ? E.ttmStartBlocker(patient) : '';
+  const startBlocker = active ? '' : devicePlacementBlocker(patient, id);
   const intraoperative = id === 'aorticBypass' && patient.aorticSurgeryStartedAt != null && patient.aorticSurgeryCompletedAt == null;
   const firstHour = device.startCost + device.hourlyCost;
   const estimate = estimateSelfPay(patient, active ? device.hourlyCost : firstHour, device.coverage);
@@ -1605,7 +1613,7 @@ function openDeviceOrder(patient, id) {
   }
   const rows = [
     { sec: escapeHtml(device.description) },
-    { sec: `开机耗材 ${money(device.startCost)} · 运行 ${money(device.hourlyCost)} / 模拟小时` },
+    { sec: `${id === 'iabp' ? '置入耗材' : '开机耗材'} ${money(device.startCost)} · 运行 ${money(device.hourlyCost)} / 模拟小时` },
     { sec: '游戏支付 · ' + escapeHtml(LIFE_FINANCE.coverageLabel(device.coverage)) + ' · ' +
       (active ? '继续运行一小时 ' + money(device.hourlyCost) : '开机并运行一小时 ' + money(firstHour)) +
       (estimate == null ? '' : '，预计新增自付 ' + money(estimate)) },
@@ -1621,7 +1629,8 @@ function openDeviceOrder(patient, id) {
   }
   rows.push(intraoperative ? { sec: '手术进行中，团队将在置换完成后自动启动复温。' }
     : active && thermal && phase === 'rewarming' ? { sec: '受控复温中，达到复温目标后自动停机。' }
-    : { n: trial ? (thermal ? '结束试撤并受控复温' : '确认试撤后停机') : active && thermal ? '开始受控复温'
+    : { n: id === 'iabp' ? (active ? '确认取出球囊' : '确认置入球囊')
+      : trial ? (thermal ? '结束试撤并受控复温' : '确认试撤后停机') : active && thermal ? '开始受控复温'
       : active ? '确认停止本床设备' : '确认在本床启用',
       tag: startBlocker || device.name, disabled: Boolean(startBlocker),
       amt: active && thermal ? '复温' : active ? '停机' : '开机', run: () => deviceAction(!active) });
@@ -1646,11 +1655,11 @@ function refreshDeviceOrder(patient) {
   const state = E.advancedDevice(patient, id);
   if (el.dataset.active !== String(state.active) || el.dataset.phase !== (state.phase || '') ||
       el.dataset.trial !== String(!!state.trial) ||
-      (id === 'ttm' && !state.active && el.dataset.startBlocker !== E.ttmStartBlocker(patient))) {
+      (!state.active && el.dataset.startBlocker !== devicePlacementBlocker(patient, id))) {
     openDeviceOrder(patient, id); return;
   }
   const status = state.trial ? '试撤中 ' + caseTime(patient.t - state.trial.startedAt)
-    : state.active ? '运行中' : state.startedAt == null ? '尚未启用' : '已停机';
+    : state.active ? '运行中' : state.startedAt == null ? '尚未启用' : id === 'iabp' ? '球囊已取出' : '已停机';
   const lines = [status, '累计运行 ' + caseTime(state.seconds), '本设备累计 ' + money(state.cost)];
   const readings = $('#deviceReadings');
   if (readings) {
@@ -4188,7 +4197,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.61.2';
+const APP_VERSION = '1.61.3';
 /* 官方入口：GitHub Pages 放网页版（每次 push 自动部署），
    Releases 放安装包（CI 构建，固定地址永远最新）。 */
 const OFFICIAL_SITE = 'https://shuangyewu-9264.github.io/xuanhu';
@@ -5321,6 +5330,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.61.3', notes: ['高级支持新增主动脉内球囊反搏（IABP），支持全量反搏、减频试撤和取出。球囊仍在位时办理出院计为严重失误。'] },
   { v: '1.61.2', notes: ['除颤能量影响充电时间和复律机会。充满后确认放电，反复低灌注造成的心肌损伤会降低后续复律机会。', '专家模式关闭上级指导。改善会诊码跨版本兼容，从病房大厅接手病例时新增床位。'] },
   { v: '1.61.1', notes: ['VA-ECMO 支持期间按实际灌注评估复苏机会，严重颅内损伤保留独立观察窗口。', '电除颤支持按床选择 120、150 或 200 J，复律后按自主搏量判断有无脉搏，操作提示随循环支持状态调整。'] },
   { v: '1.61.0', notes: ['持续重度酸中毒、低血糖与高热会累积器官损伤，纠正病因后可逐步恢复。', '室颤期间心肌损伤取决于实际灌注及持续时间。短时转复后需继续维持有效循环。', '死亡复盘分别记录骤停前机制和基础病因，活动性肺栓塞可追溯。'] },

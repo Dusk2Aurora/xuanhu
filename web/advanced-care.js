@@ -9,6 +9,9 @@ const DEVICES = Object.freeze({
   vvEcmo: Object.freeze({ name: 'VV-ECMO', startCost: 45000, hourlyCost: 2000, coverage: 'selfPay',
     trialDescription: '暂降气体交换支持',
     description: '体外支持氧合和二氧化碳清除，依赖患者自身循环。' }),
+  iabp: Object.freeze({ name: '主动脉内球囊反搏（IABP）', startCost: 12000, hourlyCost: 300, coverage: 'partial',
+    trialDescription: '暂降反搏辅助，评估自主循环',
+    description: '依赖自主心搏提供短期循环支持，改善舒张期冠脉灌注并减轻左室后负荷。' }),
   crrt: Object.freeze({ name: 'CRRT', startCost: 3500, hourlyCost: 450, coverage: 'partial',
     trialDescription: '暂停溶质清除、超滤和回路控温',
     description: '连续清除尿素和肌酐，调节电解质与酸碱，按容量和灌注情况脱水。运行时回路缓慢调温，目标 36.8 ℃；合用专用控温设备时遵从其目标。' }),
@@ -26,7 +29,7 @@ const DEVICES = Object.freeze({
     description: '用于需要处理主动脉弓的 A 型夹层。手术团队准备体外循环和脑保护，待模拟术前温度及灌注稳定后开始修复，术后受控复温。' }),
 });
 const DEVICE_IDS = Object.keys(DEVICES);
-const SUPPORT_IDS = ['vaEcmo', 'vvEcmo', 'crrt', 'tpe', 'ttm', 'aorticBypass'];
+const SUPPORT_IDS = ['vaEcmo', 'vvEcmo', 'iabp', 'crrt', 'tpe', 'ttm', 'aorticBypass'];
 const EMPTY = Object.freeze({ active: false, startedAt: null, stoppedAt: null, seconds: 0, cost: 0 });
 const ECMO_TRIAL_SUPPORT = 0.35;
 const REWARM_TARGET = 36.5;
@@ -376,7 +379,9 @@ function finish(S, fmt) {
 }
 
 function dischargeBlockers(S) {
-  return SUPPORT_IDS.filter(id => active(S, id)).map(id => `仍在使用 ${DEVICES[id].name}，撤除后需重新评估`);
+  return SUPPORT_IDS.filter(id => active(S, id)).map(id => id === 'iabp'
+    ? `${DEVICES[id].name}球囊仍在位，取出后需重新评估`
+    : `仍在使用 ${DEVICES[id].name}，撤除后需重新评估`);
 }
 
 function hadEcmo(S) {

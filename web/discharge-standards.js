@@ -6,7 +6,7 @@ const E = root.LIFE;
 const generator = root.CASEGEN;
 const modules = Object.fromEntries(generator.MODULES.map(module => [module.id, module]));
 const devices = E.ADVANCED_DEVICES;
-const deviceNames = ['vaEcmo', 'vvEcmo', 'crrt', 'tpe', 'ttm', 'aorticBypass'].map(id => devices[id].name).join('、');
+const deviceNames = ['vaEcmo', 'vvEcmo', 'iabp', 'crrt', 'tpe', 'ttm', 'aorticBypass'].map(id => devices[id].name).join('、');
 
 const { observationSeconds, urineTarget, severeOliguria, urineFall, creatinineRise,
   postDialysisCreatinineRise, creatinineLimit } = E.renalDischargeLimits;
@@ -36,8 +36,9 @@ const sections = [
   ]],
   ['设备、用药与留观', [
     ['设备与介入', `${deviceNames}使用中（含试撤、受控复温）均为重大问题。正在进行的血液透析和肺动脉导管取栓同样属于重大问题。留置血管通路和持续脑电监测可保留。`],
+    ['IABP 撤除', '试撤时球囊仍在位，须确认取出。带球囊签字出院按严重失误处理，结算为出院失败。'],
     ['撤除呼吸支持', '撤氧、撤机或撤除 ECMO 后，自主呼吸且室内空气 SpO₂ 连续 ≥94% 满 5 分钟。ECMO 撤除后，自主换气估算及动脉 PaCO₂ 均需 ≤55 mmHg。重新需要呼吸支持或稳定条件失守时，从恢复稳定起重新计时。'],
-    ['撤除循环支持', '使用过升压、强心等循环支持或 VA-ECMO 的病例，从撤除支持且相关限时药效消退后开始，需有自主循环、收缩压 ≥90 mmHg 且 MAP ≥65 mmHg，连续保持 15 分钟。持续泵入循环支持药或撤除后 MAP <65 mmHg 属重大问题。'],
+    ['撤除循环支持', '使用过升压药、强心药、VA-ECMO 或 IABP 等循环支持的病例，从撤除支持且相关限时药效消退后开始，需有自主循环、收缩压 ≥90 mmHg 且 MAP ≥65 mmHg，连续保持 15 分钟。持续泵入循环支持药或撤除后 MAP <65 mmHg 属重大问题。'],
     ['血管活性药泵入', '持续泵入去甲肾上腺素、多巴酚丁胺、异丙肾上腺素、血管加压素或多巴胺时，按循环支持处理。持续静脉泵入尼卡地平、硝普钠或艾司洛尔也属重大问题，停泵后复评血压、心率。'],
     ['肾功能留观', `急性肾损伤、曾使用 CRRT 或设有慢性肾病肌酐例外的对乙酰氨基酚病例，须连续留观 ${renalMinutes} 分钟。有透析时，从疗程结束或确认撤除 CRRT 后开始。目标为自身尿量 ≥${urineTarget} mL/kg/h（剔除利尿药和渗透性利尿影响），自身尿量 <${severeOliguria} mL/kg/h 属重大问题。`],
     ['肌酐趋势', `常规按留观窗口内肌酐最低值判定，回升幅度须 <${creatinineRise} µmol/L。停透或撤 CRRT 后，首 ${renalMinutes} 分钟内取得的参考值容许回升 <${postDialysisCreatinineRise} µmol/L，之后取得的参考值按常规幅度判定。`],

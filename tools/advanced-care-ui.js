@@ -77,6 +77,19 @@ async function main() {
     await choose('开始试撤');
     await choose('确认试撤后停机');
     assert.equal((await game()).status.active, false);
+    await choose('返回高级支持');
+    await choose('主动脉内球囊反搏（IABP）');
+    assert.match(await sheet.innerText(), /12000\.00/);
+    assert.match(await sheet.innerText(), /12300\.00/);
+    await choose('确认置入球囊');
+    assert.match(await sheet.locator('#deviceReadings').innerText(), /1[:：]1/);
+    await choose('开始试撤');
+    assert.match(await sheet.locator('#deviceTrialBaseline').innerText(), /1[:：]1/);
+    assert.match(await sheet.locator('#deviceReadings').innerText(), /1[:：]2/);
+    await choose('恢复原支持');
+    assert.match(await sheet.locator('#deviceReadings').innerText(), /1[:：]1/);
+    await choose('确认取出球囊');
+    assert.match(await sheet.locator('#deviceProgress').innerText(), /球囊已取出/);
     for (const [name, restoreLabel, stopLabel] of [
       ['VV-ECMO', '恢复原支持', '确认试撤后停机'],
       ['CRRT', '恢复原支持', '确认试撤后停机'],
@@ -109,6 +122,11 @@ async function main() {
     });
     await page.locator('#admissionIntro').click();
     await open();
+    await choose('主动脉内球囊反搏（IABP）');
+    const contraindicated = sheet.getByRole('button', { name: /确认置入球囊/ });
+    assert.ok(await contraindicated.isDisabled());
+    assert.match(await contraindicated.innerText(), /夹层/);
+    await choose('返回高级支持');
     await choose('手术室体外循环与控温准备');
     await choose('确认在本床启用');
     await choose('开始试撤');

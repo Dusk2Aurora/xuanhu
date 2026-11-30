@@ -1498,7 +1498,8 @@ function trackSodiumCorrection(S) {
 
 function restoreDischargeObservation(S, saved) {
   S.hadCirculatorySupport = saved.hadCirculatorySupport ?? (
-    S.advancedCare?.vaEcmo?.startedAt != null || Object.keys(S.pumps || {}).some(id => CIRCULATORY_PUMPS.has(id)) ||
+    S.advancedCare?.vaEcmo?.startedAt != null || S.advancedCare?.iabp?.startedAt != null ||
+    Object.keys(S.pumps || {}).some(id => CIRCULATORY_PUMPS.has(id)) ||
     S.pk?.some(p => p.scale > 0 && isTimedCirculatorySupport(p)) ||
     S.given?.some(order => order.d > 0 && isTimedCirculatorySupport(order)) || false
   );
@@ -2016,6 +2017,10 @@ function circulationStable(S, pressure) {
   return hasPulse(S) && pressure.sys >= CIRCULATION_MIN_SYSTOLIC && pressure.map >= CIRCULATION_MIN_MAP;
 }
 
+function hasMechanicalCirculatorySupport(S) {
+  return ADVANCED.active(S, 'vaEcmo') || ADVANCED.active(S, 'iabp');
+}
+
 function activeCirculationSupport(S) {
   const running = Object.keys(S.pumps || {}).filter(id => CIRCULATORY_PUMPS.has(id) && pumpRate(S, id) > 0);
   // 旧版泵入医嘱仍走原有 PK 时程，维持和衰减直到该条 PK 记录移除。
@@ -2031,7 +2036,7 @@ function drugCourseEndsAt(order) {
 function trackCirculationObservation(S) {
   if (!S.hadCirculatorySupport) return;
   const support = activeCirculationSupport(S);
-  if (ADVANCED.active(S, 'vaEcmo') || support.running.length || support.timed.length || !circulationStable(S, bp(S))) {
+  if (hasMechanicalCirculatorySupport(S) || support.running.length || support.timed.length || !circulationStable(S, bp(S))) {
     S.circulationStableSince = null;
   } else S.circulationStableSince ??= S.t;
 }
@@ -2082,6 +2087,10 @@ function tpeResumeBlocker(S) {
 
 function advancedDevice(S, id) {
   const status = ADVANCED.status(S, id);
+  if (id === 'iabp') {
+    return { ...status, ratio: status.active ? status.trial ? '1:2' : '1:1' : null,
+      ...iabpEffects(S) };
+  }
   if (id === 'tpe') {
     const durationSeconds = ADVANCED.DEVICES.tpe.durationSeconds;
     const phase = status.active ? status.trial ? 'paused' : 'running' : status.seconds >= durationSeconds ? 'completed'
@@ -2103,11 +2112,26 @@ function advancedDevice(S, id) {
 function vaEcmoReadings(S) {
   const { sys, dia, map } = bp(S);
   const spo2 = pulseOximetry(S);
-  const perfusion = map < 45 || S.do2 < 0.5 * S.do2Crit ? '明显受损'
-    : map < CIRCULATION_MIN_MAP || S.do2 < S.do2Crit ? '再充盈延迟' : '再充盈无明显延迟';
   const pressure = sys === dia ? `平均动脉压 ${map} mmHg（无搏动波形）`
     : `血压 ${sys}/${dia} mmHg（MAP ${map}）`;
-  return `${pressure}，血氧 ${spo2 == null ? '无脉氧信号' : `SpO₂ ${spo2}%`}，心率 ${Math.round(S.hr)} 次/分，末梢灌注 ${perfusion}`;
+  return `${pressure}，血氧 ${spo2 == null ? '无脉氧信号' : `SpO₂ ${spo2}%`}，心率 ${Math.round(S.hr)} 次/分，末梢灌注 ${supportPerfusionReading(S, map)}`;
+}
+
+function supportPerfusionReading(S, map) {
+  if (map < 45 || S.do2 < 0.5 * S.do2Crit) return '明显受损';
+  return map < CIRCULATION_MIN_MAP || S.do2 < S.do2Crit ? '再充盈延迟' : '再充盈无明显延迟';
+}
+
+function iabpReadings(S) {
+  const { active, ratio, synchronized, diastolicAugmentation, systolicUnloading } = advancedDevice(S, 'iabp');
+  const { sys, dia, map } = bp(S);
+  const mode = !active ? '反搏已停止' : synchronized ? `反搏 ${ratio}，已同步自主搏动`
+    : `反搏 ${ratio}，等待自主搏动同步`;
+  const pressure = hasPulse(S) ? `血压 ${sys}/${dia} mmHg（MAP ${map}）`
+    : `平均动脉压 ${map} mmHg（无自主搏动）`;
+  const augmentation = synchronized ? `，反搏增强压 ${r1(dia + diastolicAugmentation)} mmHg（辅助搏动舒张峰压）` +
+    `，辅助搏动舒张增压 ${r1(diastolicAugmentation)} mmHg、收缩卸载 ${r1(systolicUnloading)} mmHg` : '';
+  return `${mode}，${pressure}${augmentation}，心率 ${Math.round(S.hr)} 次/分，末梢灌注 ${supportPerfusionReading(S, map)}`;
 }
 
 function reportedDeviceValue(result, label, unit) {
@@ -2118,6 +2142,7 @@ function reportedDeviceValue(result, label, unit) {
 }
 
 function advancedDeviceReadings(S, id) {
+  if (id === 'iabp') return iabpReadings(S);
   if (id === 'vaEcmo') return vaEcmoReadings(S);
   if (id === 'vvEcmo') {
     const spo2 = pulseOximetry(S);
@@ -2168,9 +2193,23 @@ function ttmStartBlocker(S) {
   return indicated || allowsRiskyActions(S) ? '' : '适用于心脏骤停复苏后仍昏迷的患者';
 }
 
+function iabpStartBlocker(S) {
+  if (!accessOpen(S)) return '本例已结束';
+  if (ADVANCED.active(S, 'iabp')) return '本床已启用 IABP';
+  const ascendingDissection = S.aorticSurgeryCompletedAt == null &&
+    EMERGENCY_CASES?.hasEvidence(S, 'aorta_cta', 'ascendingAortaDissection');
+  const descendingDissection = S.tevarCompletedAt == null &&
+    EMERGENCY_CASES?.hasEvidence(S, 'aorta_cta', 'descendingAortaDissection');
+  return ascendingDissection || descendingDissection ? '主动脉 CTA 已证实夹层，禁止启动 IABP' : '';
+}
+
 function advancedDeviceAction(S, id, enable) {
   if (id === 'ttm' && enable === true) {
     const reason = ttmStartBlocker(S);
+    if (reason) return { ok: false, reason };
+  }
+  if (id === 'iabp' && enable === true) {
+    const reason = iabpStartBlocker(S);
     if (reason) return { ok: false, reason };
   }
   if (id === 'aorticBypass') {
@@ -2200,6 +2239,11 @@ function advancedDeviceAction(S, id, enable) {
     updateCirculation(S);
     updateOxygenation(S);
     updateCirculation(S);
+  }
+  if (id === 'iabp') {
+    if (enable) markCirculatorySupport(S);
+    updateCirculation(S);
+    trackCirculationObservation(S);
   }
   if (id === 'crrt') S.akiObservation = null;
   if (before != null) {
@@ -2603,7 +2647,7 @@ function canObserveMildOliguria(S, spontaneous) {
       S.hco3 >= 14 && S.ph >= 7.28 && circulationStable(S, bp(S)))) return false;
   if (!S.hadCirculatorySupport) return true;
   const { running, timed } = activeCirculationSupport(S);
-  return !ADVANCED.active(S, 'vaEcmo') && !running.length && !timed.length;
+  return !hasMechanicalCirculatorySupport(S) && !running.length && !timed.length;
 }
 
 function akiDialysisStoppedAt(S) {
@@ -3607,8 +3651,29 @@ function nativeStrokeVolume(S, preload, rate = S.hr) {
     * (1 + (S.mod.sv || 0) / 100), 8, 135);
 }
 
+const IABP_NO_EFFECT = Object.freeze({ synchronized: false, assistedFraction: 0, strokeVolumeGain: 0,
+  diastolicAugmentation: 0, systolicUnloading: 0 });
+
+function iabpEffects(S) {
+  if (!ADVANCED.active(S, 'iabp') || !hasPulse(S) || !(S.hr > 0 && S.sv > 0)) return IABP_NO_EFFECT;
+  // 反搏幅度依赖可用于排血的循环容量、自主搏量及舒张期长度。
+  const volume = clamp((S.vol - 1.8) / 2.4, 0, 1);
+  const pulsatility = clamp(S.sv / 45, 0, 1);
+  const diastolicTime = clamp((60 / S.hr - 0.30) / 0.40, 0.10, 1);
+  const augmentation = volume * pulsatility * diastolicTime;
+  // 球囊放气降低左心射血面对的后负荷，收缩储备不足时卸载收益更明显。
+  const afterload = clamp((S.svr - 10) / 15, 0, 1);
+  const ejectionReserve = clamp((90 - S.sv) / 55, 0.15, 1);
+  const unloading = augmentation * afterload;
+  return { synchronized: true, assistedFraction: S.advancedCare.iabp.trial ? 0.5 : 1,
+    strokeVolumeGain: S.sv * 0.26 * unloading * ejectionReserve,
+    diastolicAugmentation: 24 * augmentation, systolicUnloading: 9 * unloading };
+}
+
 function nativeCardiacOutput(S) {
-  return hasPulse(S) ? S.hr * S.sv / 1000 : 0;
+  if (!hasPulse(S)) return 0;
+  const { assistedFraction, strokeVolumeGain } = iabpEffects(S);
+  return S.hr * (S.sv + assistedFraction * strokeVolumeGain) / 1000;
 }
 
 function circuitFlowVA(S) {
@@ -4102,7 +4167,7 @@ function restoreCardiorespiratory(S, saved) {
     S.arrestLowPerfusionSeconds = 0;
     S.arrestStablePerfusionSeconds = 0;
     S.arrestPerfusionRelapsedAt = null;
-    if (oldOxygenModel) updateCirculation(S);
+    if (oldOxygenModel || ADVANCED.active(S, 'iabp')) updateCirculation(S);
   }
   if (S.tags.includes('ptx') && saved.chestTubePlaced == null &&
       S.log.some(([, text]) => text === '胸腔闭式引流完成 → 气胸解除')) {
@@ -4131,8 +4196,12 @@ function bp(S) {
     const pressure = Math.round(map);
     return { sys: pressure, dia: pressure, map: pressure };
   }
-  const pp = clamp(34 * (S.sv / 70) * (17 / Math.max(8, S.svr)), 15, 62);
-  return { sys: Math.round(map + pp * 2 / 3), dia: Math.round(map - pp / 3), map: Math.round(map) };
+  const { assistedFraction, strokeVolumeGain, systolicUnloading } = iabpEffects(S);
+  const sv = S.sv + assistedFraction * strokeVolumeGain;
+  const pp = clamp(34 * (sv / 70) * (17 / Math.max(8, S.svr)), 15, 62);
+  const unloading = assistedFraction * systolicUnloading;
+  return { sys: Math.round(map + pp * 2 / 3 - unloading),
+    dia: Math.round(map - pp / 3 - 0.25 * unloading), map: Math.round(map) };
 }
 
 const VF_RISK_THRESHOLD = 1.15;
@@ -4272,7 +4341,7 @@ function observationTime(seconds) {
 
 function assessCirculationObservation(S, pressure) {
   if (!S.hadCirculatorySupport) return null;
-  if (ADVANCED.active(S, 'vaEcmo')) return { phase: 'active', remainingSeconds: null };
+  if (hasMechanicalCirculatorySupport(S)) return { phase: 'active', remainingSeconds: null };
   const { running, timed } = activeCirculationSupport(S);
   const minutes = CIRCULATION_OBSERVATION / 60;
   if (running.length) {
@@ -4973,7 +5042,7 @@ const API = {
   setIdentity(p) { IDENTITY = p || null; }, CASES, DRUGS, ACTIONS, TESTS, DELIVERY_DURATION, create, restorePatient, tick, give, acetaminophenExposure, setEnv, finalScore, scoreBreakdown, bp, snapshot,
               orderMedication, accessState, accessOptions, startAccess, accessRemaining,
               REALISM_BONUS, ventilatorSettings, setVentilatorSettings, setVentilatorFlow, oxygenSettings, setOxygenFlow,
-              ADVANCED_DEVICES: ADVANCED.DEVICES, advancedDevice, advancedDeviceAction, advancedDeviceReadings, ttmStartBlocker, vaEcmoReadings,
+              ADVANCED_DEVICES: ADVANCED.DEVICES, advancedDevice, advancedDeviceAction, advancedDeviceReadings, ttmStartBlocker, vaEcmoReadings, iabpStartBlocker,
               tpeStartBlocker: ADVANCED.tpeStartBlocker, tpeResumeBlocker, dialysisStartBlocker, stopDialysis,
               getTpeStatus: S => advancedDevice(S, 'tpe'), startTpe: S => advancedDeviceAction(S, 'tpe', true),
               pauseTpe: S => advancedDeviceAction(S, 'tpe', 'trial'), resumeTpe: S => advancedDeviceAction(S, 'tpe', 'restore'),

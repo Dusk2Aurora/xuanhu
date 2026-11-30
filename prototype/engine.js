@@ -372,7 +372,6 @@ const DRUGS = {
     ke: 0.5, dur: 120,
     desc: '袢利尿剂，促钾与水排出。肾功能不全时效果下降。',
     apply: (S, dose) => {
-      S.eff.furo += dose / 20;
       S.diuresis = clamp((S.diuresis || 0) + dose / 20 * 2.0, 0, 9);
       S.log.push(['给药', `呋塞米 ${dose} mg`, 'good']);
     } },
@@ -794,7 +793,7 @@ const ACTIONS = {
     desc: '张力性气胸的救命操作：锁骨中线第二肋间粗针穿刺，减压后才谈得上循环。',
     apply: (S) => {
       if ((S.tensionPTX || 0) > 0.05) {
-        S.tensionPTX = Math.max(0.05, (S.tensionPTX || 0) - 0.72);
+        relievePleuralPressure(S, Math.max(0.05, S.tensionPTX - 0.72));
         S.log.push(['操作', '针刺减压 → 胸腔内压下降，回心血量回升', 'good']);
       } else {
         deductActionScore(S, 3, '针刺减压 → 未见张力性气胸，操作无益');
@@ -808,7 +807,7 @@ const ACTIONS = {
       if ((S.tensionPTX || 0) > 0) {
         if (!resolveProcedure(S, 'chestTube', ACTIONS.chestTube.name, ACTIONS.chestTube.cost, 0.04).ok) return;
         recordProcedureStimulus(S, '胸腔引流');
-        S.tensionPTX = 0;
+        relievePleuralPressure(S, 0);
         S.chestTubePlaced = true;
         S.log.push(['操作', '胸腔闭式引流完成 → 气胸解除', 'good']);
       } else {
@@ -1095,7 +1094,8 @@ function create(caseId, identity = IDENTITY) {
     caProtectUntil: -1, dialysisUntil: -1, o2: 0, fio2: ROOM_AIR_OXYGEN, oxygenFlow: 0, mapBoost: 0,
     bleedStopped: false, cost: 0, drugCost: 0, drugCostPartial: false, events: [], arrests: 0, infection: 0,
     coag: 1.0, coagulationKineticsVersion: 1, tox: { benzo: 0, op: 0, apap: 0 }, env: makeEnv(),
-    tensionPTX: 0, bleedPressDep: 0, externalBleed: false, coHb: 0, vent: 0,
+    tensionPTX: 0, pleuralCollapseSince: null, reExpand: 0,
+    bleedPressDep: 0, externalBleed: false, coHb: 0, vent: 0,
     ventFlow: VENT_DEFAULT_FLOW, ventRate: VENT_DEFAULT_RATE, ventFio2: null,
     paced: 0, tamponade: 0, tca: 0, hematoma: 0, stemi: 0, seizure: 0, drugSeizure: 0,
     addict: 0, lastOpioidAt: -1e9, withdraw: 0,
@@ -1161,7 +1161,10 @@ function create(caseId, identity = IDENTITY) {
   S.naMass = S.na * (S.ecfVd + (S.freeWater || 0));
   if (S.na0 == null) S.na0 = S.na;
   S.hb = S.rbcMass / S.vol;
-  S.endCapillaryPo2 = S.pao2;
+  // 肺淤血病例在首帧即按通气肺的氧分压混合分流血，与随后每拍的氧合计算一致。
+  S.endCapillaryPo2 = S.tags.includes('edema')
+    ? endCapillaryOxygenPressure(S, S.fio2 ?? 0.21, S.paco2)
+    : S.pao2;
   updateOxygenation(S, S.svo2);
   S.pcwp = computePcwp(S);
   S.ph = computePh(S);
@@ -2621,12 +2624,14 @@ function drugInducedDiuresis(S) {
   return (S.diuresis || 0) + (dopamine ? dopamine.eff.uo * pumpEffect(S, 'dopamine') : 0);
 }
 
-function urineOutput(S, renalPerf, includeDiuresis = true) {
+function urineOutput(S, renalPerf, includeOsmoticDiuresis = true, drugDiuresis = drugInducedDiuresis(S)) {
   const volFactor = clamp((S.vol - 2.3) / 2.1, 0.02, 1.6);
-  const extraDiuresis = includeDiuresis ? drugInducedDiuresis(S) + clamp((S.glu - 12) * 0.28, 0, 4.5) : 0;
-  const renalCapacity = S.tags.includes('aki') ? clamp(S.renalFactor, 0.05, 1) : 1;
+  const osmoticDiuresis = includeOsmoticDiuresis ? clamp((S.glu - 12) * 0.28, 0, 4.5) : 0;
+  const renalCapacity = clamp(S.renalFactor ?? 1, 0.05, 1);
+  const nativeCapacity = S.tags.includes('aki') ? renalCapacity : 1;
   const outflowLimit = S.tags.includes('bph') && !S.urineDrained ? 0.08 : 10;
-  const produced = (0.95 * renalPerf * volFactor + extraDiuresis) * renalCapacity * (1 - 0.50 * heatInjuryEffect(S));
+  const nativeOutput = (0.95 * renalPerf * volFactor + osmoticDiuresis) * nativeCapacity;
+  const produced = (nativeOutput + drugDiuresis * renalCapacity) * (1 - 0.50 * heatInjuryEffect(S));
   return clamp(produced, 0, outflowLimit);
 }
 
@@ -2635,7 +2640,7 @@ function akiUrineRates(S) {
   const measured = 60 * S.uo;
   const renalPerf = clamp(computeMap(S) / 85, 0.12, 1.25);
   const spontaneous = Number.isFinite(S.uo) && weight > 0
-    ? Math.min(measured, 60 * urineOutput(S, renalPerf, false)) / weight : null;
+    ? Math.min(measured, 60 * urineOutput(S, renalPerf, false, 0)) / weight : null;
   return { measured, spontaneous, weight };
 }
 
@@ -2778,6 +2783,30 @@ function advanceMetabolicInjury(S, dtMin) {
   injury.hyperthermia = advanceLoad(injury.hyperthermia, 0.048 * Math.max(0, S.temp - 40.2), 65);
 }
 
+const PLEURAL_COLLAPSE_LOAD = 0.45;
+const REEXPANSION_COLLAPSE_SECONDS = 90 * 60;
+const REEXPANSION_PRESSURE_DROP = 0.35;
+const REEXPANSION_RECOVERY_MINUTES = 30;
+
+function relievePleuralPressure(S, remainingPressure) {
+  const pressureDrop = S.tensionPTX - remainingPressure;
+  const collapseSeconds = S.t - (S.pleuralCollapseSince ?? S.t);
+  S.tensionPTX = remainingPressure;
+  if (remainingPressure <= PLEURAL_COLLAPSE_LOAD) S.pleuralCollapseSince = null;
+  if (collapseSeconds > REEXPANSION_COLLAPSE_SECONDS && pressureDrop > REEXPANSION_PRESSURE_DROP) {
+    S.reExpand = 1;
+    S.log.push(['体征', '肺长时间受压后已复张，需观察复张性肺水肿', 'warn']);
+  }
+}
+
+function advanceReexpansionEdema(S, dtMin) {
+  if (!(S.reExpand > 0)) return 0;
+  const recovered = S.reExpand * -Math.expm1(-dtMin / REEXPANSION_RECOVERY_MINUTES);
+  const remaining = S.reExpand - recovered;
+  S.reExpand = remaining < 0.01 ? 0 : remaining;
+  return 0.060 * REEXPANSION_RECOVERY_MINUTES * recovered;
+}
+
 function tick(S, dtSec) {
   if (!S.running || !Number.isFinite(dtSec) || dtSec <= 0) return S;
   const endsAt = S.vascularAccess?.attempt?.endsAt;
@@ -2823,6 +2852,7 @@ function advancePhysiology(S, dtSec) {
   const nonShockableArrest = rhythmAtStepStart === 'asystole' || rhythmAtStepStart === 'pea';
   if (isArrest(S)) applyArrestPhysiology(S);
   const pleuralLoad = clamp(S.tensionPTX || 0, 0, 1);
+  S.pleuralCollapseSince = pleuralLoad > PLEURAL_COLLAPSE_LOAD ? S.pleuralCollapseSince ?? S.t : null;
   const thyroidDepression = clamp(S.myxedemaSeverity || 0, 0, 1);
   const metabolic = metabolicInjuryEffects(S);
   const previousTime = S.t;
@@ -3120,13 +3150,6 @@ function advancePhysiology(S, dtSec) {
     applyDelta(S, 'vol', -Math.min(requestedRemoval, removable));
   }
 
-  /* 肺水：Starling 滤过（肺毛细血管压 − 胶体渗透压）− 淋巴/利尿清除
-     —— 替代原来"肺水肿只能靠模块直接给 SpO₂ 设上限"的写法 */
-  S.pcwp = computePcwp(S);
-  const filt = S.pcwp - 13 + Math.max(0, (S.interstitium - 11) * 3);
-  const diur = drugInducedDiuresis(S) + (S.eff.furo || 0);
-  S.lungWater = clamp((S.lungWater || 0.12) + (0.0018 * filt - 0.012 * (1 + diur)) * dtMin, 0.05, 1.5);
-
   /* ---------- 3. 血压（先用上一拍的状态，供灌注判定） ---------- */
   /* 心包填塞 / 张力性气胸都会抬高中心静脉压——这是「颈静脉怒张」的量化来源 */
   S.cvp = (S.cvp0 == null ? 4 : S.cvp0) + 10 * (S.tamponade || 0) + 4 * (S.tensionPTX || 0)
@@ -3148,7 +3171,15 @@ function advancePhysiology(S, dtSec) {
   /* 肌酐：生成恒定 − 清除 ∝ GFR，一阶滞后（替代原来"模块直接写 cr"） */
   S.cr = clamp(S.cr + (S.crProd - 0.0128 * (gfrNow / 110) * S.cr) * dtMin, 25, 1400);
   S.bun = clamp(S.bun + (S.cr * 0.045 + 1.2 - S.bun) * 0.004 * dtMin, 1.5, 160);
-  S.uo = urineOutput(S, renalPerf);
+  const drugDiuresis = drugInducedDiuresis(S);
+  S.uo = urineOutput(S, renalPerf, true, drugDiuresis);
+  const drugUrine = drugDiuresis > 0 ? S.uo - urineOutput(S, renalPerf, true, 0) : 0;
+
+  // 肺水由静水压和复张后的通透性共同增加，药物清除量取实际增加的尿量。
+  S.pcwp = computePcwp(S);
+  const filtrationPressure = S.pcwp - 13 + Math.max(0, (S.interstitium - 11) * 3);
+  const lungWaterChange = (0.0018 * filtrationPressure - 0.012 - 0.014 * drugUrine) * dtMin;
+  S.lungWater = clamp(S.lungWater + lungWaterChange + advanceReexpansionEdema(S, dtMin), 0.05, 1.5);
   if (dialysisClearance > 0) {
     // 体外清除作用于血中溶质，自身清除和产尿仍按肾灌注与损伤状态计算。
     S.cr -= Math.max(0, S.cr - 75) * dialysisClearance;
@@ -4174,6 +4205,9 @@ function restoreCardiorespiratory(S, saved) {
     S.chestTubePlaced = true;
     S.tensionPTX = 0;
   }
+  const collapseSince = saved.pleuralCollapseSince ?? saved._collapseSince;
+  S.pleuralCollapseSince = S.tensionPTX > PLEURAL_COLLAPSE_LOAD
+    ? (Number.isFinite(collapseSince) && collapseSince <= S.t ? collapseSince : S.t) : null;
   if (S.tags.includes('myxedema') && saved.myxedemaSeverity == null) {
     S.myxedemaSeverity = 1;
     if (S.tempDrive < 0) S.tempDrive = 0;
@@ -4658,8 +4692,8 @@ function lungFindings(S) {
   const cholinergic = (1 - (S.acheActivity ?? 1)) * (1 - (S.muscarinicBlock ?? 0));
   const airway = S.airwayResistance || 0;
   const inhalationInjury = S.tags?.includes('burn');
-  if (S.lungWater >= 0.65) sounds.push('多肺区较多湿啰音');
-  else if (S.lungWater >= 0.32) sounds.push('肺底少量湿啰音');
+  const congestion = DIAGNOSTICS.pulmonaryCongestionGrade(S.lungWater);
+  if (congestion) sounds.push(['', '肺底少量湿啰音', '双肺中下部湿啰音', '多肺区较多湿啰音'][congestion]);
   if (cholinergic >= 0.25) sounds.push('痰鸣音');
   if ((!inhalationInjury || S.tags?.includes('asthma')) && airway >= 0.30) {
     sounds.push(airway >= 0.65 ? '广泛哮鸣音' : '散在哮鸣音');
@@ -4712,9 +4746,9 @@ const CXR_UNRECORDED = '旧版存档未保留本次影像所见。';
 
 function lungWaterFindings(lungWater) {
   if (!Number.isFinite(lungWater)) return '肺水肿征象未记录。';
-  if (lungWater >= 0.65) return '双肺门周围可见较广泛的片状模糊影，符合肺水肿表现。';
-  if (lungWater >= 0.32) return '双肺间质纹理增多，符合轻度肺淤血或间质性水肿表现。';
-  return '双肺未见明显肺水肿征象。';
+  return ['双肺未见明显肺水肿征象。', '双肺间质纹理增多，符合轻度肺淤血或间质性水肿表现。',
+    '双肺中下野间质影增多，符合肺淤血表现。', '双肺门周围可见较广泛的片状模糊影，符合肺水肿表现。'
+  ][DIAGNOSTICS.pulmonaryCongestionGrade(lungWater)];
 }
 
 function pulmonaryInfiltrate(S) {

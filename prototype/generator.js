@@ -293,10 +293,10 @@ const MODULES = [
     drivers:{ kProd:0.068, lactProd:0.03 },
     history:[[null, '院前病史', '到院前突发气促，平卧时加重，曾咳粉红色泡沫痰。']],
     medicalHistory:['高血压'],
-    goal:['血氧 ≥94%','呼吸频率 ≤20','肺部湿啰音减轻'],
+    goal:['室内空气血氧 ≥94%','呼吸频率符合出院规范（通常 10–22 次/分）','肺部至多残留肺底少量湿啰音'],
     /* spo2/rr 已由全局判据覆盖，这里只留"肺水"这一疾病特异证据 */
     check:S=>[ (S.lungWater||0) > 0.45 ? '肺部淤血仍需复查，建议双肺听诊' : null ].filter(Boolean),
-    hint:'坐位、吸氧、利尿、扩血管。看血压决定用不用强心。',
+    hint:'吸氧、利尿、扩血管。根据血压和灌注评估是否需要强心。',
     /* 神经体液血管收缩驱动：替代原来"只能靠 init.svr 一次性设定、随即被压力反射拉回"
        的写法。扩血管药（硝酸甘油/硝普钠/米力农）直接削减这个驱动 → 后负荷下降 →
        衰竭心肌每搏量上升（engine 的 afterloadF）→ CO 上升 → 心率回落。 */
@@ -588,25 +588,9 @@ const MODULES = [
     ].filter(Boolean),
     hint:'张力性气胸是梗阻性休克：回心血量被压住，给升压药没用，必须先针刺减压。',
     advance(S, dtMin){
-      const prev = S.tensionPTX == null ? 0 : S.tensionPTX;
-      S.tensionPTX = S.chestTubePlaced ? 0 : Math.min(1, prev + 0.0018 * dtMin);
+      S.tensionPTX = S.chestTubePlaced ? 0 : Math.min(1, (S.tensionPTX ?? 0) + 0.0018 * dtMin);
       /* 胸腔内压 → 肺血管阻力：减压后必须回落，否则右心后负荷永远高，血压升不上来 */
       S.pvr = 1.8 + 6.0 * S.tensionPTX;
-
-      /* 复张性肺水肿：塌陷时间长 + 单次减压幅度大 → 肺毛细血管通透性骤增
-         （真实多见于塌陷 > 数小时或快速大量引流；这里用 20 分钟 + 一次降 0.4 以上近似） */
-      if (prev > 0.45) S._collapseSince = S._collapseSince || S.t;
-      const dropped = prev - S.tensionPTX;
-      if (dropped > 0) S._reDrop = (S._reDrop || 0) + dropped;
-      if (S._collapseSince && S.t - S._collapseSince > 5400 && (S._reDrop || 0) > 0.35 && S.reExpand == null) {
-        S.reExpand = 1;                       // 进入易感状态
-        S.log.push(['体征', '肺复张后出现湿啰音——警惕复张性肺水肿', 'warn']);
-      }
-      if ((S.reExpand || 0) > 0) {
-        S.lungWater = Math.min(1.6, (S.lungWater || 0.12) + 0.0022 * dtMin);
-        const sh = S.shuntSrc = S.shuntSrc || { airway: 0, clot: 0, edema: 0, op: 0 };
-        sh.edema = Math.min(0.30, (sh.edema || 0) + 0.00004 * dtMin);
-      }
     },
   },
   {

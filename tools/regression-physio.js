@@ -2048,6 +2048,53 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
     `哮喘 ${asthmaLimit.toFixed(2)}，肺栓塞 ${embolismLimit.toFixed(3)}，COPD ${chronicLimit.toFixed(2)}`);
 }
 
+{
+  const dx = require('../prototype/diagnosis');
+  const exam = require('../prototype/exams');
+  const diagnoses = S => dx.classifyAll(S).map(d => d.primaryId);
+  const mixed = E.create(G.generate(3, 613));
+  const mixedDx = diagnoses(mixed);
+  check('肺水肿合并肺栓塞两项均识别', mixedDx.includes('pe') && mixedDx.includes('acuteLVF'), mixedDx.join(', '));
+
+  const ptx = E.create(G.generate(3, 101, ['ptx']));
+  G.step(ptx, 1, E);
+  check('气胸抬高肺血管阻力仍能与肺栓塞区分', ptx.pvr > 6 && !diagnoses(ptx).includes('pe'), ptx.pvr);
+  Object.assign(ptx, { t: 5500, pleuralCollapseSince: 0 });
+  E.ACTIONS.needle.apply(ptx);
+  check('久压肺针刺减压可触发复张性水肿', ptx.reExpand > 0, ptx.reExpand);
+
+  const edema = E.create(G.generate(2, 101, ['edema']));
+  const admissionSat = edema.spo2;
+  for (let i = 0; i < 120; i++) { E.tick(edema, 1); G.step(edema, 1, E); }
+  check('未处置的肺水肿开局肺水增加、血氧随之下降', edema.lungWater > 0.55 && edema.spo2 < admissionSat,
+    `${admissionSat.toFixed(1)}% → ${edema.spo2.toFixed(1)}%`);
+  const module = G.MODULES.find(m => m.id === 'edema');
+  for (const [water, grade] of [[0.32, 1], [0.45, 1], [0.451, 2], [0.65, 3]]) {
+    edema.lungWater = water;
+    check(`肺水 ${water} 的床旁分级与病例出院条件一致`,
+      exam.pulmonaryCongestionGrade(water) === grade && (module.check(edema).length === 0) === (grade <= 1), grade);
+  }
+  function diureticResponse(tags, dose) {
+    const s = E.create(G.generate(5, 123, tags));
+    if (dose) E.give(s, 'furosemide', dose);
+    let urine = 0;
+    for (let i = 0; i < 1800; i++) {
+      E.tick(s, 1);
+      G.step(s, 1, E);
+      urine += s.uo / 60;
+    }
+    return { water: s.lungWater, urine };
+  }
+  const benefit = tags => {
+    const control = diureticResponse(tags, 0), treated = diureticResponse(tags, 40);
+    return { water: control.water - treated.water, urine: treated.urine - control.urine };
+  };
+  const normal = benefit(['edema']), renal = benefit(['edema', 'aki']);
+  check('少尿时利尿剂的排尿增量与降肺水效应均减弱',
+    renal.urine > 0 && renal.urine < normal.urine / 4 && renal.water > 0 && renal.water < normal.water / 4,
+    `肺水差值 ${normal.water.toFixed(2)} / ${renal.water.toFixed(2)}`);
+}
+
 const fails = out.filter(x => !x.ok);
 const pad = s => s + ' '.repeat(Math.max(0, 26 - s.length));
 console.log(pad('断言') + '结果   实测');

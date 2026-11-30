@@ -64,6 +64,7 @@ function getSnapshot(S) {
     uo: num(S.uo) || 0, uoHourly: round2((num(S.uo) || 0) * 60),
     rhythm: S.rhythm || 'sinus',
     ef: Math.round((num(S.cEff) != null ? num(S.cEff) : num(S.contractility) || 0) * 100),
+    lungWater: num(S.lungWater), pvr: num(S.pvr), shunt: num(S.shunt),
   };
 }
 
@@ -599,17 +600,16 @@ const RULES = [
     diff: ['COPD 急性加重', '急性肺栓塞', '肺炎', '急性呼吸窘迫综合征'],
     test(c) {
       const s = c.s;
-      const lw = num(s.lungWater), inter = num(s.interstitium);
-      const edema = (lw != null && lw > 0.30) || (inter != null && inter > 11.5);
-      if (!edema && s.ef >= 48) return null;
+      const lw = num(c.S?.lungWater) ?? num(s.lungWater);
+      const edema = DIAGNOSTICS.pulmonaryCongestionGrade(lw) > 0;
+      const wedge = num(c.S?.pcwp);
+      if (s.ef >= 48 && !(edema && wedge > 18)) return null;
       if (!(edema || spo2Below(s, 93) || s.rr > 26)) return null;
       let sc = (edema ? 0.78 : 0.72) + (spo2Below(s, 88) ? 0.08 : 0)
              + (s.rr > 30 ? 0.04 : 0) + (s.sys < 100 ? 0.03 : 0);
       const ev = [];
-      if (edema) {
-        if (lw != null) ev.push(`肺水 ${lw.toFixed(2)}（> 0.30），提示肺水肿`);
-        if (inter != null) ev.push(`肺间质液体 ${inter.toFixed(1)} mL/kg`);
-      }
+      if (edema) ev.push(`肺水指数 ${lw.toFixed(2)}，提示肺淤血`);
+      if (edema && wedge > 18) ev.push(`肺毛细血管楔压 ${Math.round(wedge)} mmHg，提示左心充盈压升高`);
       ev.push(`射血分数 ${s.ef}%`, `${spo2Evidence(s)}，呼吸 ${s.rr} 次/分`,
               `收缩压 ${s.sys} mmHg`);
       if (s.uo < 0.5) ev.push(`尿量 ${s.uoHourly} mL/h，容量负荷可能过重`);
@@ -622,10 +622,14 @@ const RULES = [
     diff: ['急性左心衰', '肺炎', '气胸', '急性冠脉综合征'],
     test(c) {
       const s = c.s;
-      const pvr = num(s.pvr);
+      const pvr = num(s.pvr), shunt = num(s.shunt);
       const src = (c.S && c.S.shuntSrc) || {};
       const clotShunt = num(src.clot) || 0;
-      const direct = (pvr != null && pvr > 6) || clotShunt > 0.10;
+      const elevatedPvr = pvr != null && pvr > 6;
+      const elevatedClotShunt = clotShunt > 0.10;
+      // 张力性气胸本身即可抬高肺血管阻力；合并时保留血栓本身的证据。
+      if (c.S?.tensionPTX > 0.05 && !(c.S?.clot > 0.1 || elevatedClotShunt)) return null;
+      const direct = elevatedPvr || elevatedClotShunt;
       const pattern = spo2Below(s, 90) && s.hr > 115 && s.sys < 95
         && s.ef >= 45 && s.ef <= 68 && num(s.temp) != null && s.temp < 38 && s.rr > 24;
       if (!direct && !pattern) return null;
@@ -636,7 +640,8 @@ const RULES = [
       if (!direct) sc += (s.ef <= 58 ? 0.05 : 0) + (s.lac > 2 ? 0.03 : 0);
       const ev = [`${spo2Evidence(s)}，呼吸 ${s.rr} 次/分`,
                   `心率 ${s.hr} 次/分，收缩压 ${s.sys} mmHg`];
-      if (pvr != null) ev.push(`肺血管阻力 ${pvr}（> 6，提示肺循环梗阻）`);
+      if (elevatedPvr) ev.push(`肺血管阻力 ${pvr}（> 6，提示肺循环梗阻）`);
+      if (elevatedClotShunt) ev.push(`血栓相关分流 ${(clotShunt * 100).toFixed(0)}%`);
       if (shunt != null && shunt > 0) ev.push(`肺内分流 ${(shunt * 100).toFixed(0)}%`);
       if (!direct) ev.push(`射血分数 ${s.ef}%，体温 ${s.temp}℃`);
       return { score: clamp(sc, 0, 0.94), evidence: ev.slice(0, 5) };

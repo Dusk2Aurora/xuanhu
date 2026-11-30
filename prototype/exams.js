@@ -477,14 +477,20 @@ function targetedSample(S, type, sample, E) {
   }
 }
 
+function pulmonaryCongestionGrade(water) {
+  if (water >= 0.65) return 3;
+  if (water > 0.45) return 2;
+  return water >= 0.32 ? 1 : 0;
+}
+
 function imagingRows(S, type, sample) {
   switch (type) {
     case 'lungus':
       return [
         row('左侧肺滑动', S.tensionPTX >= 0.2 ? '受检区域未见肺滑动' : S.tensionPTX > 0 ? '局部肺滑动减弱' : '可见肺滑动', S.tensionPTX > 0 && '异常'),
         row('右侧肺滑动', '可见肺滑动'),
-        row('B 线', S.lungWater >= 0.65 ? '多个受检肺区见密集 B 线' : S.lungWater >= 0.32
-          ? '肺底 B 线增多' : '未见明显增多', S.lungWater >= 0.32 && '异常'),
+        row('B 线', ['未见明显增多', '肺底局部 B 线少量增多', '双肺多个区域 B 线增多',
+          '多个受检肺区见密集 B 线'][pulmonaryCongestionGrade(S.lungWater)], S.lungWater >= 0.32 && '异常'),
       ];
     case 'echo': {
       const rightWall = S.rvInfarct >= 0.18;
@@ -586,7 +592,7 @@ function ketoneGrade(burden) {
   return burden >= 0.55 ? '明显升高' : burden >= 0.15 ? '轻度升高' : '未见明显升高';
 }
 
-const API = { EXAM_GROUPS, TEST_GROUPS, EXAMS, TESTS, bedside, valueRow, labRows, ecgSample, ecgRows, targetedSample, imagingRows, advanceTroponin, ketoneGrade };
+const API = { EXAM_GROUPS, TEST_GROUPS, EXAMS, TESTS, bedside, valueRow, labRows, ecgSample, ecgRows, targetedSample, imagingRows, advanceTroponin, ketoneGrade, pulmonaryCongestionGrade };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 root.LIFE_EXAMS = API;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

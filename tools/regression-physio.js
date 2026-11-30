@@ -2095,6 +2095,39 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
     `肺水差值 ${normal.water.toFixed(2)} / ${renal.water.toFixed(2)}`);
 }
 
+{
+  const s = E.create(G.generate(2, 101, ['edema']));
+  const advance = (bed, minutes) => {
+    for (let i = 0; i < minutes * 60 && bed.running; i++) {
+      E.tick(bed, 1);
+      G.step(bed, 1, E);
+    }
+  };
+  E.give(s, 'furosemide', 40);
+  advance(s, 90);
+  const admissionDrive = s.cas.init.svrDrive;
+  check('肺水、氧合与灌注持续改善后收缩驱动逐渐回落',
+    s.edemaStableSince != null && s.t - s.edemaStableSince >= 900 && s.svrDrive > 0 && s.svrDrive < admissionDrive,
+    `肺水 ${s.lungWater.toFixed(2)}，血管收缩驱动 ${s.svrDrive.toFixed(2)}`);
+  // 同一恢复期快照分两床继续推进，保留病例及体质上的病程函数。
+  const { cas, traits, ...state } = s;
+  const overloaded = { ...structuredClone(state), cas, traits };
+  E.give(overloaded, 'nacl', 1500);
+  advance(overloaded, 30);
+  E.give(overloaded, 'nacl', 1500);
+  advance(overloaded, 200);
+  advance(s, 230);
+  check('恢复期持续容量负荷仍可再发肺淤血', s.lungWater < 0.32 && overloaded.lungWater > 0.45 &&
+    overloaded.edemaStableSince == null && overloaded.spo2 < s.spo2, `肺水 ${s.lungWater.toFixed(2)} / ${overloaded.lungWater.toFixed(2)}`);
+  for (const impairment of [{ vol: 3.7 }, { do2: s.do2Crit * 0.6 }, { vent: 1 }, { bleedRate: 0.03 },
+    { hadCirculatorySupport: true, circulationStableSince: null }]) {
+    const unstable = { ...s, ...impairment };
+    G.step(unstable, 1, E);
+    check(`恢复期出现 ${Object.keys(impairment)[0]} 异常时重新评估`,
+      unstable.edemaStableSince == null && unstable.svrDrive > s.svrDrive, unstable.svrDrive.toFixed(2));
+  }
+}
+
 const fails = out.filter(x => !x.ok);
 const pad = s => s + ' '.repeat(Math.max(0, 26 - s.length));
 console.log(pad('断言') + '结果   实测');

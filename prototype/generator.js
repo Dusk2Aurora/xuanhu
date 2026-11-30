@@ -306,7 +306,29 @@ const MODULES = [
                  + 0.40 * E.drugActivity(S, 'hydralazine')
                  + 0.25 * E.drugActivity(S, 'captopril')
                  + 0.45 * E.drugActivity(S, 'milrinone');
-      S.svrDrive = clamp((S.svrDrive == null ? 7.5 : S.svrDrive) + (0.02 - vaso) * dtMin, 0, 13);
+      const drive = S.svrDrive ?? 7.5;
+      // 肺水、氧合和灌注持续改善后，交感收缩才逐渐消退；容量和心肌收缩力仍由引擎结算。
+      const previouslyStable = S.edemaStableSince != null && S.t - S.edemaStableSince >= 15 * 60;
+      // 已稳定者允许轻度残余淤血，避免刚跨过听诊分级线就重新累积整个急性期的驱动。
+      const decongested = previouslyStable ? S.lungWater <= 0.45 : S.lungWater < 0.32;
+      const saturationTarget = previouslyStable ? 92 : 94;
+      const stable = decongested && S.vol >= 4.2 && !S.bleedRate && S.map >= 65 &&
+        S.lac <= 2.5 && S.hb >= 80 && S.do2 >= 0.9 * S.do2Crit && E.hasPulse(S) &&
+        (!S.hadCirculatorySupport || S.circulationStableSince != null) &&
+        !S.vent && !E.advancedDevice(S, 'vvEcmo')?.active && S.spo2 >= saturationTarget &&
+        E.roomAirSaturation(S) >= saturationTarget;
+      S.edemaStableSince = stable ? (S.edemaStableSince ?? S.t) : null;
+      // 高血压急症和子痫前期也使用同一收缩驱动，其余病因仍按各自病程控制张力。
+      const otherDrive = S.tags.includes('htn') || S.tags.includes('preeclampsia');
+      let change = 0.02 * dtMin;
+      const systolic = stable && previouslyStable ? E.bp(S).sys : 0;
+      if (systolic >= 90) {
+        // 收缩压恰达下限时减半回落速度。恢复按模拟时间计算，不受难度倍率加速。
+        const minutes = dtMin / (S.hardScale || 1);
+        const reserve = systolic === 90 ? 0.5 : 1;
+        change = otherDrive ? 0 : drive * Math.expm1(-reserve * minutes / 60);
+      }
+      S.svrDrive = clamp(drive + change - vaso * dtMin, 0, 13);
     },
   },
   {

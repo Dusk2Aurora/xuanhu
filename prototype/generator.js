@@ -307,14 +307,16 @@ const MODULES = [
                  + 0.25 * E.drugActivity(S, 'captopril')
                  + 0.45 * E.drugActivity(S, 'milrinone');
       const drive = S.svrDrive ?? 7.5;
+      const waterDrop = (S.previousEdemaWater ?? S.lungWater) - S.lungWater;
+      S.previousEdemaWater = S.lungWater;
       // 肺水、氧合和灌注持续改善后，交感收缩才逐渐消退；容量和心肌收缩力仍由引擎结算。
       const previouslyStable = S.edemaStableSince != null && S.t - S.edemaStableSince >= 15 * 60;
       // 已稳定者允许轻度残余淤血，避免刚跨过听诊分级线就重新累积整个急性期的驱动。
       const decongested = previouslyStable ? S.lungWater <= 0.45 : S.lungWater < 0.32;
       const saturationTarget = previouslyStable ? 92 : 94;
-      const stable = decongested && S.vol >= 4.2 && !S.bleedRate && S.map >= 65 &&
-        S.lac <= 2.5 && S.hb >= 80 && S.do2 >= 0.9 * S.do2Crit && E.hasPulse(S) &&
-        (!S.hadCirculatorySupport || S.circulationStableSince != null) &&
+      const perfused = S.vol >= 4.2 && !S.bleedRate && S.map >= 65 &&
+        S.lac <= 2.5 && S.hb >= 80 && S.do2 >= 0.9 * S.do2Crit && E.hasPulse(S);
+      const stable = decongested && perfused && (!S.hadCirculatorySupport || S.circulationStableSince != null) &&
         !S.vent && !E.advancedDevice(S, 'vvEcmo')?.active && S.spo2 >= saturationTarget &&
         E.roomAirSaturation(S) >= saturationTarget;
       S.edemaStableSince = stable ? (S.edemaStableSince ?? S.t) : null;
@@ -327,6 +329,9 @@ const MODULES = [
         const minutes = dtMin / (S.hardScale || 1);
         const reserve = systolic === 90 ? 0.5 : 1;
         change = otherDrive ? 0 : drive * Math.expm1(-reserve * minutes / 60);
+      } else if (perfused && waterDrop > 0.001 * dtMin && E.bp(S).sys >= 90) {
+        // 利尿已使肺水下降时，按实际消退幅度缓解收缩驱动，不必等到撤氧后才有反应。
+        change = otherDrive ? 0 : -Math.min(8 * waterDrop, 0.08 * dtMin);
       }
       S.svrDrive = clamp(drive + change - vaso * dtMin, 0, 13);
     },

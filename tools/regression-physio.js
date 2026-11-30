@@ -2128,6 +2128,40 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
   }
 }
 
+{
+  const { TREAT } = require('./content-test.js');
+  const step = bed => {
+    E.tick(bed, 1);
+    G.step(bed, 1, E);
+    E.pollTests(bed);
+  };
+
+  for (const seed of [101, 202]) {
+    const makeBed = () => E.create(G.generate(2, seed, ['edema']));
+    const control = makeBed();
+    const admissionWater = control.lungWater, admissionSat = control.spo2;
+    while (control.running && control.t < 60 * 60) step(control);
+    check(`肺水肿未治疗继续恶化（种子 ${seed}）`, !E.dischargeCheck(control).ok &&
+      (!!control.death || (control.lungWater > admissionWater && control.spo2 < admissionSat)),
+      `肺水 ${admissionWater.toFixed(2)} → ${control.lungWater.toFixed(2)}，SpO₂ ${admissionSat.toFixed(1)}% → ${control.spo2.toFixed(1)}%`);
+
+    for (const delay of [30, 45]) {
+      const bed = makeBed();
+      const startAt = delay * 60;
+      while (bed.running && bed.t < startAt) step(bed);
+      while (bed.running && bed.t < 6 * 60 * 60) {
+        TREAT.edema(bed);
+        for (let second = 0; second < 10 && bed.running; second++) step(bed);
+        if (E.dischargeCheck(bed).ok) break;
+      }
+      const discharge = E.dischargeCheck(bed);
+      const outcome = bed.death?.reason ?? (discharge.ok ? '达到出院标准' : discharge.reasons.join(' / '));
+      check(`肺水肿延迟 ${delay} 分钟治疗后可出院（种子 ${seed}）`, bed.running && discharge.ok,
+        `入院后 ${Math.round(bed.t / 60)} 分钟，${outcome}`);
+    }
+  }
+}
+
 const fails = out.filter(x => !x.ok);
 const pad = s => s + ' '.repeat(Math.max(0, 26 - s.length));
 console.log(pad('断言') + '结果   实测');

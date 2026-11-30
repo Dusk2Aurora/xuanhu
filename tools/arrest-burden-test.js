@@ -21,10 +21,12 @@ function startCase() {
   waitForVf(S);
   E.ACTIONS.intubate.apply(S);
   assert.ok(S.vent);
+  E.ACTIONS.defib.apply(S);
   return S;
 }
 
 function shock(S, draw = 0) {
+  assert.equal(E.defibChargeRemaining(S), 0);
   const random = Math.random;
   try {
     Math.random = () => draw;
@@ -181,9 +183,14 @@ function startEcmo(S) {
         E.tick(S, 1);
         if (!S.running) break;
         G.step(S, 1, E);
-        if (S.rhythm === 'vf' && S.t - (S.lastDefibrillationAt ?? -Infinity) >= 10) E.ACTIONS.defib.apply(S);
+        if (S.rhythm === 'vf' && (!Number.isFinite(E.defibChargeStart(S)) || E.defibChargeRemaining(S) === 0)) {
+          E.ACTIONS.defib.apply(S);
+        }
       }
-      assert.ok(S.events.some(event => event.id === 'pea'), `随机种子 ${seed} 的反复室颤最终失去机械恢复`);
+      const arrestRhythms = S.events.filter(event => ['vf', 'pea', 'asystole'].includes(event.id)).map(event => event.id);
+      assert.ok(S.arrests > 1 && Number.isFinite(S.lastDefibrillationAt), `随机种子 ${seed} 经多轮室颤和放电`);
+      // 种子 3 的最后一次室颤持续至心静止，其余种子先出现无脉电活动。
+      assert.deepEqual(arrestRhythms.slice(-2), [seed === 3 ? 'vf' : 'pea', 'asystole'], `随机种子 ${seed} 的终末节律`);
       assert.equal(S.death?.underlyingCause, '三环类抗抑郁药过量');
     }
   } finally {

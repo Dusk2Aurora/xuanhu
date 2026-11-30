@@ -415,9 +415,31 @@ const CPR_ROUND_SECONDS = 120;
 const ECPR_FLOW = 3;
 const DEFIB_ENERGIES = Object.freeze([120, 150, 200]);
 const DEFAULT_DEFIB_ENERGY = 200;
+const DEFIB_CHARGE_SECONDS = Object.freeze({ 120: 5, 150: 7, 200: 10 });
+
+function defibChargeSeconds(joules) {
+  return DEFIB_CHARGE_SECONDS[joules];
+}
+
+function defibChargeStart(S) {
+  return Math.max(S.defibChargeStartedAt ?? -Infinity, S.lastDefibrillationAt ?? -Infinity,
+    S.lastCardioversionAt ?? -Infinity);
+}
+
+function defibChargeRemaining(S) {
+  const duration = defibChargeSeconds(S.defibEnergy ?? DEFAULT_DEFIB_ENERGY);
+  const start = defibChargeStart(S);
+  if (!Number.isFinite(start)) return duration;
+  const remaining = duration - Math.max(0, S.t - start);
+  return remaining > 1e-7 ? remaining : 0;
+}
 
 function setDefibEnergy(S, joules) {
   if (!DEFIB_ENERGIES.includes(joules)) return false;
+  if (S.defibEnergy !== joules && Number.isFinite(defibChargeStart(S))) {
+    const charged = defibChargeSeconds(S.defibEnergy ?? DEFAULT_DEFIB_ENERGY) - defibChargeRemaining(S);
+    S.defibChargeStartedAt = S.t - Math.min(charged, defibChargeSeconds(joules));
+  }
   S.defibEnergy = joules;
   return true;
 }
@@ -829,34 +851,38 @@ const ACTIONS = {
 
   defib: {
     name: '电除颤', cost: 0,
-    desc: '用于室颤或无脉性室速。可选双相能量 120、150 或 200 J，两次放电间隔至少 10 秒。',
+    desc: '用于室颤或无脉性室速。120、150、200 J 分别需充电 5、7、10 个模拟秒，充满后确认放电。',
     apply: (S) => {
       if (!S.running) { S.log.push(['操作', '当前病例已结束', 'warn']); return; }
       const manualOverride = allowsRiskyActions(S);
       const shockable = S.rhythm === 'vf' || S.rhythm === 'pulseless_vt';
       const joules = S.defibEnergy ?? DEFAULT_DEFIB_ENERGY;
-      const energyFactor = 0.8 + 0.2 * joules / DEFAULT_DEFIB_ENERGY;
       if (shockable || manualOverride) {
-        if (S.t - Math.max(S.lastDefibrillationAt ?? -Infinity, S.lastCardioversionAt ?? -Infinity) < 10) {
-          S.log.push(['操作', '除颤仪正在重新充电', 'warn']);
+        const remaining = defibChargeRemaining(S);
+        if (remaining > 0) {
+          const active = Number.isFinite(defibChargeStart(S));
+          if (!active) S.defibChargeStartedAt = S.t;
+          S.log.push(['操作', `除颤仪${active ? '正在重新充电' : '开始充电'} · ${joules} J，剩余 ${Math.ceil(remaining - 1e-7)} 秒`, 'info']);
           return;
         }
         S.lastDefibrillationAt = S.t;
       }
-      const earlyVt = S.rhythm === 'pulseless_vt' && (S._vfMin || 0) < 1 && arrestMyocardialInjury(S) < 0.15;
-      if (earlyVt && joules === DEFAULT_DEFIB_ENERGY) {
-        finishDefibrillation(S);
-      } else if (shockable) {
+      if (shockable) {
         const early = Math.max(0, 1 - ((S._vfMin || 0) / 3.5));
         const timedEpinephrine = (S.pk || []).reduce((activity, order) => order.id === 'epi' && order.infusionMinutes
           ? activity + order.dose / 8 * infusionResponse(order, S.t) : activity, 0);
         const pressorActivity = Math.max((S.eff.norepi || 0) + timedEpinephrine, pumpEffect(S, 'norepi'), pumpEffect(S, 'dopamine'));
         const amiodarone = Math.max(S.eff.amio || 0, drugActivity(S, 'amiodarone'));
         const drugBonus = (amiodarone > 0.2 ? 0.15 : 0) + (pressorActivity > 0.3 ? 0.1 : 0);
-        // 持续的缺血性低灌注会降低复律成功率；有效循环支持可减轻这一影响。
-        const perfusionPenalty = 0.20 * ischemicPerfusionStress(S) + 0.26 * arrestMyocardialInjury(S);
-        const prob = clamp(0.20 + 0.35 * early + drugBonus - perfusionPenalty, 0.05, 0.85);
-        if (Math.random() < (earlyVt ? 1 : prob) * energyFactor) {
+        // 本轮低灌注缩短早期复律优势，之前各轮留下的心肌损伤也会影响本次电击。
+        const metabolicStress = Math.max(clamp((7.1 - S.ph) / 0.3, 0, 1),
+          clamp((S.k - 6.5) / 2, 0, 1), clamp((3 - S.k) / 1.2, 0, 1),
+          clamp(((S.tca || 0) - 0.45) / 0.8, 0, 1));
+        const earlyAdvantage = S.rhythm === 'pulseless_vt' ? 0.74 : 0.39;
+        const fullEnergyChance = clamp(0.22 + earlyAdvantage * early + drugBonus
+          - 0.20 * ischemicPerfusionStress(S) - 0.38 * arrestMyocardialInjury(S) - 0.12 * metabolicStress, 0.06, 0.97);
+        const energyFactor = 0.68 + 0.32 * (joules - 120) / 80;
+        if (Math.random() < fullEnergyChance * energyFactor) {
           finishDefibrillation(S);
         } else {
           S.log.push(['操作', `电除颤 ${joules} J → 未成功，${arrestSupportPrompt(S)}`, 'warn']);
@@ -996,6 +1022,7 @@ function syncPatientFields(S) {
 function restorePatient(S, saved = S) {
   syncPatientFields(S);
   S.defibEnergy = DEFIB_ENERGIES.includes(saved.defibEnergy) ? saved.defibEnergy : DEFAULT_DEFIB_ENERGY;
+  S.defibChargeStartedAt = Number.isFinite(saved.defibChargeStartedAt) ? Math.min(S.t, saved.defibChargeStartedAt) : null;
   // 旧版的 score 未参与结算。已生效的带教扣分及骤停计数仍由各自字段保存。
   delete S.score;
   restoreVascularAccess(S, saved.vascularAccess);
@@ -4942,7 +4969,7 @@ function finalScore(S) {
 }
 
 const API = {
-  MENTOR_DEDUCTION_POINTS, hasPulse, isArrest, DEFIB_ENERGIES, setDefibEnergy,
+  MENTOR_DEDUCTION_POINTS, hasPulse, isArrest, DEFIB_ENERGIES, setDefibEnergy, defibChargeSeconds, defibChargeStart, defibChargeRemaining,
   setIdentity(p) { IDENTITY = p || null; }, CASES, DRUGS, ACTIONS, TESTS, DELIVERY_DURATION, create, restorePatient, tick, give, acetaminophenExposure, setEnv, finalScore, scoreBreakdown, bp, snapshot,
               orderMedication, accessState, accessOptions, startAccess, accessRemaining,
               REALISM_BONUS, ventilatorSettings, setVentilatorSettings, setVentilatorFlow, oxygenSettings, setOxygenFlow,

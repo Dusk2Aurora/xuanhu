@@ -210,7 +210,8 @@ function rescue(spec, stepSeconds = 5) {
     if (E.isArrest(S)) {
       if (S.centralPulseCheck?.rhythm !== S.rhythm) E.examine(S, 'central_pulse');
       if (!(S.cprUntil > S.t)) act(S, 'cpr');
-      if (['vf', 'pulseless_vt'].includes(S.rhythm) && S.t - (S.lastDefibrillationAt ?? -Infinity) >= 10) act(S, 'defib');
+      if (['vf', 'pulseless_vt'].includes(S.rhythm) &&
+          (!Number.isFinite(E.defibChargeStart(S)) || E.defibChargeRemaining(S) === 0)) act(S, 'defib');
     }
     if (!E.accessState(S).available && !E.accessState(S).attempt) {
       E.startAccess(S, S.map < 50 || S.glu < 3.3 ? 'io' : 'piv');

@@ -40,7 +40,7 @@ function drive(S) {
     else if (!S.given?.some(order => order.id === 'amiodarone')) E.give(S, 'amiodarone', 150, '静滴');
   } else if (S.rhythm === 'pulseless_vt') {
     if (!(S.cprUntil > S.t)) apply(S, 'cpr');
-    if (S.t - (S.lastDefibrillationAt ?? -Infinity) >= 10) apply(S, 'defib');
+    if (!Number.isFinite(E.defibChargeStart(S)) || E.defibChargeRemaining(S) === 0) apply(S, 'defib');
   }
 
 }
@@ -162,8 +162,14 @@ function testCardiacEmergencies() {
   assert.equal(pvt.log.at(-1)[4], absentPulse.id);
   apply(pvt, 'defib');
   assert.equal(pvt.rhythm, 'pulseless_vt');
+  assert.equal(pvt.lastDefibrillationAt, undefined);
+  assert.equal(E.defibChargeRemaining(pvt), 10);
   step(pvt, 10);
-  apply(pvt, 'defib');
+  const random = Math.random;
+  try {
+    Math.random = () => 0;
+    apply(pvt, 'defib');
+  } finally { Math.random = random; }
   assert.equal(pvt.rhythm, 'sinus');
   assert.equal(pvt.roscAt, 10);
   assert.equal(pvt.vtTerminatedAt, 10);

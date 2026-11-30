@@ -6,6 +6,7 @@
 'use strict';
 const E = window.LIFE;
 const FINANCE = window.LIFE_FINANCE;
+const MENTOR = window.MENTOR;
 const REALISM_BONUS = E.REALISM_BONUS;
 const CASE_DIFFICULTIES = [
   ['普通', '单一病理（原 1–2 合并）'],
@@ -81,7 +82,14 @@ const DEBUG_TOOLS = (function () {
 })();
 /* 上级医师是否主动提示：默认关闭，改为"求助制"——只在点「问上级」时给提示，其余时候只做给药点评 */
 let autoHint = false;   /* 无障碍：大字号模式（全局缩放 1.10） */   /* 暂停：所有床位都停止推进 */
-let level = (function(){ try { return localStorage.getItem('life.level') || 'intern'; } catch(e){ return 'intern'; } })();
+function storedGuidanceLevel() {
+  try {
+    const saved = localStorage.getItem('life.level');
+    if (Object.hasOwn(MENTOR.LEVELS, saved)) return saved;
+  } catch (e) {}
+  return null;
+}
+let level = storedGuidanceLevel() ?? 'intern';
 /* 6–7 级限制首诊信息并启用处置风险，7 级接诊专科与罕见病例。 */
 function storedCaseDifficulty() {
   try {
@@ -1842,7 +1850,7 @@ function actionRows(patient) {
 function openDefib(patient, action) {
   const energies = E.DEFIB_ENERGIES;
   const energyRows = energies.map(joules => ({
-    n: `${joules} J`, tag: '', amt: '',
+    n: `${joules} J`, tag: '', amt: `${E.defibChargeSeconds(joules)} 秒`,
     run: () => {
       if (!hasCurrentWard() || !E.setDefibEnergy(patient, joules)) return;
       syncSelection();
@@ -1850,16 +1858,20 @@ function openDefib(patient, action) {
     },
   }));
   openSheet(action.name, `${patient.patient.name} · 非同步`, [
-    { sec: '除颤能量' },
+    { sec: '除颤能量 · 充电时间（模拟秒）' },
     ...energyRows,
-    { n: '执行电除颤', tag: '', amt: action.cost ? money(action.cost) : '—', run: () => {
+    { sec: '<span id="defibStatus"><span id="defibStage" role="status"></span><span id="defibTime" role="timer"></span></span>' },
+    { n: '放电', tag: '', amt: action.cost ? money(action.cost) : '—', run: () => {
       if (hasCurrentWard()) performAction('defib', action);
     } },
     { n: '返回复苏与心律', tag: '', amt: '返回', run: () => openActionSheet(patient, 'resuscitation') },
   ], patient);
+  $('#sheetTitle').dataset.view = 'defib';
   const buttons = Array.from($('#sheetList').querySelectorAll('.drow'));
   const energyButtons = buttons.slice(0, energies.length);
-  const confirm = buttons[energies.length].querySelector('.nm');
+  const dischargeButton = buttons[energies.length];
+  dischargeButton.setAttribute('aria-describedby', 'defibStatus');
+  dischargeButton.querySelector('.nm').id = 'defibDischarge';
   const markers = energyButtons.map(button => button.querySelector('.tag'));
   for (const marker of markers) marker.setAttribute('aria-hidden', 'true');
 
@@ -1870,10 +1882,25 @@ function openDefib(patient, action) {
       energyButtons[i].setAttribute('aria-pressed', String(active));
       markers[i].textContent = active ? '已选' : '';
     });
-    confirm.textContent = `执行电除颤 · ${selected} J`;
+    refreshDefibCharge(patient);
   }
   syncSelection();
   energyButtons[energies.indexOf(patient.defibEnergy)]?.focus({ preventScroll: true });
+}
+
+function refreshDefibCharge(patient) {
+  const remaining = Math.ceil(E.defibChargeRemaining(patient) - 1e-7);
+  const started = Number.isFinite(E.defibChargeStart(patient));
+  const stage = !started ? '未充电' : remaining ? '充电中' : '充电完成';
+  const time = !started ? ` · 预计 ${remaining} 秒` : remaining ? ` · 剩余 ${remaining} 秒` : '';
+  const action = !started ? '开始充电' : remaining ? '充电中' : '确认放电';
+  const label = `${action} · ${patient.defibEnergy} J`;
+  const stageText = $('#defibStage');
+  const timeText = $('#defibTime');
+  const dischargeLabel = $('#defibDischarge');
+  if (stageText.textContent !== stage) stageText.textContent = stage;
+  if (timeText.textContent !== time) timeText.textContent = time;
+  if (dischargeLabel.textContent !== label) dischargeLabel.textContent = label;
 }
 
 function actionRow(patient, id, a) {
@@ -1965,6 +1992,7 @@ function performAction(id, a) {
   if (window.SOUND) SOUND.click();
   if (isCurrentPatient(patient)) {
     if (id === 'aortic_replacement' || id === 'tevar') openAorticOrder(patient, id);
+    else if (id === 'defib' && result[2] === 'info') refreshDefibCharge(patient);
     else openActionSheet(patient);
   }
   const judged = judge(result[2] === 'good' && !result[6] ? assessment : null, result, patient);
@@ -2242,7 +2270,6 @@ function hasCoronaryEcgEvidence(patient) {
 
 
 /* ---------------- 上级医师 ---------------- */
-const MENTOR = window.MENTOR;
 let mentorBar = null;
 function ensureMentorDOM() {
   if (mentorBar) return;
@@ -2276,10 +2303,12 @@ function ensureMentorDOM() {
 function levelRows() {
   return Object.entries(MENTOR.LEVELS).map(([id, L]) => ({
     n: L.name, tag: L.note, amt: id === level ? '当前' : '',
-    run: () => { level = id; try { localStorage.setItem('life.level', id); } catch (e) {} syncLevel(); dismissSheet(); if (S) showAdvice(true); },
+    run: () => { level = id; try { localStorage.setItem('life.level', id); } catch (e) {} syncLevel(); dismissSheet(); if (S) showAdvice(id !== 'expert'); },
   }));
 }
 function syncLevel() {
+  const ask = document.getElementById('btnAsk');
+  if (ask) ask.style.display = level === 'expert' ? 'none' : '';
   const p = document.getElementById('levelPill');
   if (p) p.textContent = '上级医生：' + (MENTOR.LEVELS[level] || MENTOR.LEVELS.intern).name;
   const l = document.getElementById('mLevel');
@@ -2290,6 +2319,11 @@ function showAdvice(force) {
   const card = document.getElementById('mentorCard');
   const txt = document.getElementById('mText');
   if (!card || !S) return;
+  if (level === 'expert') {
+    txt.textContent = '';
+    card.style.display = 'none';
+    return;
+  }
   if (isEDIntake(S)) {
     if (!force) {
       card.style.display = 'none';
@@ -2552,7 +2586,7 @@ function loadGame() {
     beds = rebuilt;
     activeIdx = rebuiltActive;
     S = beds[activeIdx].S;
-    if (d.level) level = d.level;
+    if (Object.hasOwn(MENTOR.LEVELS, d.level)) level = storedGuidanceLevel() ?? d.level;
     if (validCaseDifficulty(d.caseDiff)) caseDiff = storedCaseDifficulty() ?? d.caseDiff;
     return true;
   } catch (e) { return false; }
@@ -2986,6 +3020,7 @@ function renderHUD() {
     if (panel.view === 'device') refreshDeviceOrder(S);
     if (panel.view === 'stop-dialysis' && !(S.dialysisUntil > S.t)) openActionSheet(S, 'blood');
     if (panel.view === 'tpe') refreshTpeOrder(S);
+    if (panel.view === 'defib') refreshDefibCharge(S);
     if (panel.view === 'operations' && Object.entries(actionPanelState(S)).some(([key, value]) => panel[key] !== value)) {
       openActionSheet(S);
     }
@@ -4153,7 +4188,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.61.1';
+const APP_VERSION = '1.61.2';
 /* 官方入口：GitHub Pages 放网页版（每次 push 自动部署），
    Releases 放安装包（CI 构建，固定地址永远最新）。 */
 const OFFICIAL_SITE = 'https://shuangyewu-9264.github.io/xuanhu';
@@ -4502,6 +4537,7 @@ async function copyConsultCode(output) {
 }
 
 function openConsult() {
+  const fromLobby = lobbyIsActive();
   const patient = S;
   if (!window.SHARE) { openDetail('会诊', '', [['状态', '会诊模块未加载']], ''); return; }
   openSheet('会诊', '把这一例分享给别的医生，或接手别人的病例', []);
@@ -4536,6 +4572,7 @@ function openConsult() {
   });
   list.querySelector('#cCopy').addEventListener('click', () => copyConsultCode(out));
 
+  list.querySelector('#cIn').addEventListener('input', () => { list.querySelector('#cPreview').replaceChildren(); });
   list.querySelector('#cParse').addEventListener('click', () => {
     const raw = list.querySelector('#cIn').value;
     const r = window.SHARE.parse(raw);
@@ -4545,6 +4582,10 @@ function openConsult() {
     const difficulty = d.d ?? 1;
     if (!validCaseDifficulty(difficulty)) {
       pv.innerHTML = '<div style="color:var(--red);font-size:12.5px">会诊病例难度无效</div>';
+      return;
+    }
+    if (d.c === 'gen' && Number.isInteger(d.g) && d.g > window.CASEGEN.VERSION) {
+      pv.textContent = '此病例使用更新的生成规则，请更新接收端后重试。';
       return;
     }
     const p = d.p || {};
@@ -4560,7 +4601,7 @@ function openConsult() {
       if (patient !== S || !list.contains(take) || !$('#sheet').classList.contains('on')) return;
       const ns = window.SHARE.rebuild(d, E);
       if (!ns) { toast('无法重建该病例', true); return; }
-      if (installCase(ensurePresentation(ns), true, difficulty)) {
+      if (installCase(ensurePresentation(ns), !fromLobby, difficulty)) {
         toast('已接手该会诊病例' + (p.n ? '：' + escapeHtml(p.n) : ''));
       }
     });
@@ -5280,6 +5321,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.61.2', notes: ['除颤能量影响充电时间和复律机会。充满后确认放电，反复低灌注造成的心肌损伤会降低后续复律机会。', '专家模式关闭上级指导。改善会诊码跨版本兼容，从病房大厅接手病例时新增床位。'] },
   { v: '1.61.1', notes: ['VA-ECMO 支持期间按实际灌注评估复苏机会，严重颅内损伤保留独立观察窗口。', '电除颤支持按床选择 120、150 或 200 J，复律后按自主搏量判断有无脉搏，操作提示随循环支持状态调整。'] },
   { v: '1.61.0', notes: ['持续重度酸中毒、低血糖与高热会累积器官损伤，纠正病因后可逐步恢复。', '室颤期间心肌损伤取决于实际灌注及持续时间。短时转复后需继续维持有效循环。', '死亡复盘分别记录骤停前机制和基础病因，活动性肺栓塞可追溯。'] },
   { v: '1.60.11', notes: ['各模式床旁指征直接显示可观察的意识和行为变化。低灌注叠加急性心肌缺血时可出现室性早搏、室颤与复律后再发，及时纠因和维持灌注可使心律稳定。'] },

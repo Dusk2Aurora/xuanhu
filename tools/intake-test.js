@@ -296,4 +296,19 @@ for (const seed of [42, 43]) {
   assert.match(SHARE.parse(admissionCode.slice(0, -1)).err, /截断/);
   assert.match(SHARE.parse('HX2-').err, /不完整/);
 }
+{
+  const code = 'HX2-eyJ2IjoyLCJjIjoiZ2VuIiwicyI6NzAxMjQ2Nzc5LCJnIjoxMSwiZCI6MywicCI6eyJuIjoi5a6L5by6IiwieCI6IueUtyIsImEiOjcxLCJ3Ijo2MSwiaCI6MTcwfX0-awk9';
+  const parsed = SHARE.parse('转诊病例：\n' + code.match(/.{1,17}/g).join('\n') + '。');
+  assert.ok(parsed.ok);
+  const original = SHARE.rebuild(parsed.data, E);
+  const exported = SHARE.make(original);
+  const compatible = SHARE.parse(exported).data;
+  assert.equal(compatible.g, 10);
+  const rebuilt = SHARE.rebuild(compatible, E);
+  assert.deepEqual(rebuilt.patient, original.patient);
+  assert.deepEqual(rebuilt.cas.cases, ['liverFailure', 'trauma']);
+  assert.deepEqual(rebuilt.cas.cases, original.cas.cases);
+  assert.equal(SHARE.make(rebuilt), exported);
+  assert.equal(SHARE.parse(code + '\n' + exported).ok, false);
+}
 console.log('入院问诊与会诊码回归通过');

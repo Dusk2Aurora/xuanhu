@@ -30,19 +30,34 @@ const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-7
     act(weak, 'vaEcmo');
     Math.random = () => 0;
     E.ACTIONS.defib.apply(weak);
+    run(weak, E.defibChargeRemaining(weak));
+    E.ACTIONS.defib.apply(weak);
     assert.equal(weak.arrestMyocardialBurden, 0);
     assert.equal(weak.rhythm, 'pea');
     assert.match(weak.events.at(-1).text ?? weak.log.at(-1)[1], /维持 VA-ECMO/);
 
-    for (const joules of E.DEFIB_ENERGIES) {
+    for (const [joules, seconds] of [[120, 5], [150, 7], [200, 10]]) {
       const S = bed({ rhythm: 'pulseless_vt' });
       act(S, 'vaEcmo');
       assert.equal(S.defibEnergy, 200);
       assert.ok(E.setDefibEnergy(S, joules));
       assert.equal(E.setDefibEnergy(S, 333), false);
       assert.equal(roundTrip(S).defibEnergy, joules);
-      Math.random = () => 0.99;
+      Math.random = () => 0.85;
+      assert.equal(E.defibChargeRemaining(S), seconds);
       E.ACTIONS.defib.apply(S);
+      assert.equal(S.lastDefibrillationAt, undefined);
+      assert.equal(S.defibChargeStartedAt, 0);
+      run(S, seconds - 1);
+      E.ACTIONS.defib.apply(S);
+      assert.equal(S.lastDefibrillationAt, undefined);
+      assert.equal(E.defibChargeRemaining(S), 1);
+      assert.equal(E.defibChargeRemaining(roundTrip(S)), 1);
+      run(S, 1);
+      assert.equal(E.defibChargeRemaining(S), 0);
+      E.ACTIONS.defib.apply(S);
+      assert.equal(S.lastDefibrillationAt, seconds);
+      assert.equal(E.defibChargeRemaining(S), seconds);
       assert.ok(S.log.at(-1)[1].includes(joules + ' J'));
       assert.equal(E.hasPulse(S), joules === 200);
       if (!E.hasPulse(S)) {
@@ -50,6 +65,12 @@ const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-7
         E.setDefibEnergy(S, 200);
         E.ACTIONS.defib.apply(S);
         assert.match(S.log.at(-1)[1], /重新充电/);
+        assert.equal(E.defibChargeRemaining(S), 10);
+        run(S, 10);
+        Math.random = () => 0.99;
+        E.ACTIONS.defib.apply(S);
+        assert.equal(S.lastDefibrillationAt, seconds + 10);
+        assert.equal(S.rhythm, 'pulseless_vt');
       }
     }
   } finally { Math.random = draw; }
@@ -905,11 +926,16 @@ function roundTrip(S) {
 
   const shockable = bed({ rhythm: 'pulseless_vt' });
   act(shockable, 'vaEcmo');
+  E.ACTIONS.defib.apply(shockable);
   run(shockable, 35);
   act(shockable, 'vaEcmo', false);
   run(shockable, 1);
   assert.equal(shockable.arrestPerfusionRelapsedAt, 36);
-  E.ACTIONS.defib.apply(shockable);
+  const random = Math.random;
+  try {
+    Math.random = () => 0;
+    E.ACTIONS.defib.apply(shockable);
+  } finally { Math.random = random; }
   assert.equal(shockable.rhythm, 'sinus');
   assert.equal(shockable.arrestPerfusionRelapsedAt, null, '恢复自主循环后清空复发时间');
 }

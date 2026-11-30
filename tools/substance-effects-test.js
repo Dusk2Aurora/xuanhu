@@ -93,9 +93,10 @@ function shockWith(prescriptionTime, dose, atMinute) {
   }
   S.t = atMinute * 60;
   S.rhythm = 'vf';
+  S.defibChargeStartedAt = S.t - E.defibChargeSeconds(S.defibEnergy);
   const random = Math.random;
   try {
-    Math.random = () => 0.60;
+    Math.random = () => 0.65;
     E.ACTIONS.defib.apply(S);
   } finally { Math.random = random; }
   return S.rhythm;

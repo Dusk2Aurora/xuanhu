@@ -12,6 +12,16 @@ try { const _E = require('../prototype/engine.js'); _E.setIdentity && _E.setIden
 const G = globalThis.CASEGEN;
 
 const assert = require('node:assert/strict');
+
+function shockWithSuccessfulDraw(S) {
+  assert.equal(E.defibChargeRemaining(S), 0);
+  const random = Math.random;
+  try {
+    Math.random = () => 0;
+    E.ACTIONS.defib.apply(S);
+  } finally { Math.random = random; }
+}
+
 {
   const patient = E.create({ id: 'time-boundary', init: { ...G.BASE },
     advance() { throw new Error('invalid timestep reached disease progression'); } });
@@ -1676,13 +1686,8 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
   const toxic = makeBed({ tca: 0.8 });
   advance(toxic, 60);
   const firstVF = toxic.events.filter(event => event.id === 'vf').length;
-  const random = Math.random;
-  try {
-    Math.random = () => 0;
-    E.ACTIONS.defib.apply(toxic);
-  } finally {
-    Math.random = random;
-  }
+  toxic.defibChargeStartedAt = toxic.t - E.defibChargeSeconds(toxic.defibEnergy);
+  shockWithSuccessfulDraw(toxic);
   const restoredSinus = toxic.rhythm === 'sinus' && toxic._vfRisk === 0;
   advance(toxic, 60);
   check('持续致颤因素可再次触发室颤，每次发作各有一次报警', firstVF === 1 && restoredSinus &&
@@ -1834,6 +1839,7 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
   supportedArrest.rhythm = 'pulseless_vt';
   supportedArrest.icp = 1.5;
   E.ACTIONS.intubate.apply(supportedArrest);
+  E.ACTIONS.defib.apply(supportedArrest);
   advance(supportedArrest, 40);
   assert.ok(supportedArrest.sao2 >= 0.75 && supportedArrest.co === 0);
   for (const id of ['shock', 'dysoxia', 'hypox', 'icp']) {
@@ -1855,7 +1861,7 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
   assert.equal(supportedArrest.gcs, 3);
   assert.equal(supportedArrest.spontaneousRr, 0);
   assert.equal(supportedArrest.criticalCourses.icp.deadline, null, '骤停期间用颅压判断中枢窗口是否解除');
-  E.ACTIONS.defib.apply(supportedArrest);
+  shockWithSuccessfulDraw(supportedArrest);
   assert.equal(supportedArrest.rhythm, 'sinus');
   assert.equal(E.advancedDeviceAction(supportedArrest, 'vaEcmo', false).ok, true);
   supportedArrest.vol = 1;
@@ -1948,15 +1954,13 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
 
   // 即使每次室颤都成功电复律，持续出血与心肌缺血仍会耗尽有脉循环。
   const shockOnly = E.create(spec, patient);
-  const random = Math.random;
   let conversions = 0;
   while (shockOnly.running && shockOnly.t < 900) {
     advance(shockOnly, shockOnly.t + 0.2);
     if (shockOnly.rhythm !== 'vf') continue;
-    try {
-      Math.random = () => 0;
-      E.ACTIONS.defib.apply(shockOnly);
-    } finally { Math.random = random; }
+    if (!Number.isFinite(E.defibChargeStart(shockOnly))) E.ACTIONS.defib.apply(shockOnly);
+    if (E.defibChargeRemaining(shockOnly) > 0) continue;
+    shockWithSuccessfulDraw(shockOnly);
     if (E.hasPulse(shockOnly)) conversions++;
   }
   assert.equal(conversions, 0, '失血尚未纠正，自主搏量不足以恢复脉搏');
@@ -1975,6 +1979,7 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
       assert.equal(treated.rhythm, 'vf');
       E.ACTIONS.cpr.apply(treated);
       assert.ok(E.advancedDeviceAction(treated, 'vaEcmo', true).ok);
+      E.ACTIONS.defib.apply(treated);
     }
     E.ACTIONS.surgery.apply(treated);
     E.ACTIONS.intubate.apply(treated);
@@ -1985,10 +1990,8 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
       ['pcc4'], ['dextrose50', 12.5],
     ]) assert.ok(E.orderMedication(treated, id, dose, route).ok, id);
     if (afterVf) {
-      try {
-        Math.random = () => 0;
-        E.ACTIONS.defib.apply(treated);
-      } finally { Math.random = random; }
+      advance(treated, treated.t + E.defibChargeRemaining(treated));
+      shockWithSuccessfulDraw(treated);
     }
     if (afterVf && treated.rhythm === 'pea') {
       assert.ok(E.orderMedication(treated, 'prbc', 4, '输血').ok);

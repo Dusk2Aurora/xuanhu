@@ -483,7 +483,10 @@ for (let version = 1; version <= G.VERSION; version++) {
       if (version === 1 && seed === 0) delete data.g;
       const replay = share.rebuild(data, E);
       assert.deepEqual(replay.cas.cases, original.cas.cases);
-      assert.deepEqual(replay.cas.init, original.cas.init);
+      // N1–N6 的第 11 版接诊按等价的第 10 版规则导出，入院生理数据须逐项一致。
+      const exportVersion = version === 11 ? 10 : version;
+      assert.equal(replay.cas.genVersion, exportVersion);
+      assert.deepEqual(replay.cas.init, { ...original.cas.init, genVersion: exportVersion });
       assert.deepEqual(replay.cas.admission, original.cas.admission);
       assert.deepEqual(replay.patient, original.patient);
       assert.deepEqual(E.snapshot(replay), E.snapshot(original));

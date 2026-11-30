@@ -39,7 +39,8 @@
       v: V,
       c,
       s: c === 'gen' ? s ?? 0 : undefined,
-      g: c === 'gen' ? g ?? 1 : undefined,
+      // 第 11 版仅更改 N7 专科组合。N1–N6 用相同的第 10 版规则可跨版本接诊。
+      g: c === 'gen' ? (g === 11 && d >= 1 && d <= 6 ? 10 : g ?? 1) : undefined,
       d,
       p: { n: p?.n || '患者', x: p?.x || '男', a: p?.a || 45, w: p?.w || 70, h: p?.h || 170 },
     };
@@ -61,7 +62,13 @@
 
   function parse(str) {
     if (!str) return { ok: false, err: '空内容' };
-    const s = String(str).trim().replace(/\s+/g, '');
+    const input = String(str).trim().replace(/[\u200B\uFEFF]/g, '');
+    const starts = [...input.matchAll(/(?:^|[^A-Za-z0-9_-])(HX[12]-)/g)];
+    if (starts.length > 1) return { ok: false, err: '检测到多个会诊码，请一次粘贴一个。' };
+    // 聊天转发可能带说明、标点或硬换行。只用校验通过的完整码。
+    const start = starts[0];
+    const candidate = start ? input.slice(start.index + start[0].length - start[1].length) : input;
+    const s = (candidate.match(/^[A-Za-z0-9_\s-]+/)?.[0] || '').replace(/\s+/g, '');
     const version = s.startsWith('HX2-') ? V : s.startsWith('HX1-') ? 1 : null;
     if (!version) return { ok: false, err: '请粘贴以 HX2- 或 HX1- 开头的会诊码' };
     const body = s.slice(4);

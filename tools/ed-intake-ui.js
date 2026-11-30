@@ -204,6 +204,44 @@ async function checkPotassiumReport(page) {
   }
 }
 
+async function checkExpertGuidance(page) {
+  const card = page.locator('#mentorCard');
+  const message = page.locator('#mText');
+  const ask = page.locator('#btnAsk');
+  const guidance = page.locator('#levelPill');
+  await page.evaluate(() => window.__LIFE_GAME.startCase(window.CASEGEN.generate(6, 123), true));
+  await page.locator('#admissionIntro').click();
+  await page.evaluate(() => { window.__LIFE_GAME.S.map = 50; });
+  await ask.click();
+  assert.match(await message.innerText(), /提示血压过低/);
+  await guidance.click();
+  await page.locator('#sheetList').getByRole('button', { name: /专家/ }).click();
+  assert.equal(await card.isVisible(), false, '选专家时立即收起已有急诊指导');
+  assert.equal(await ask.isVisible(), false);
+  assert.equal(await message.textContent(), '');
+
+  await page.evaluate(() => window.__LIFE_GAME.startCase(window.CASEGEN.generate(3, 123), true));
+  await page.locator('#admissionIntro').click();
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('pagehide'));
+    const save = JSON.parse(localStorage.getItem('life.save'));
+    const patient = save.beds[save.activeIdx].s;
+    patient._lastJudgeAt = patient.t;
+    patient.log.push(['', '带教点评：旧指导', 'info', patient.t]);
+    save.level = 'intern';
+    localStorage.setItem('life.save', JSON.stringify(save));
+    localStorage.setItem('life.autoHint', '1');
+  });
+  await page.reload();
+  await enterWard(page);
+  assert.match(await guidance.innerText(), /专家/);
+  assert.equal(await card.isVisible(), false, '已开启的主动提示不在专家模式显示');
+  await page.locator('#btnMenu').click();
+  await page.locator('#sheetList').getByText('主动提示：开', { exact: true }).click();
+  assert.equal(await card.isVisible(), false, '旧带教点评不再显示在专家指导卡');
+  assert.ok(await page.evaluate(() => window.__LIFE_GAME.S.log.some(row => row[1] === '带教点评：旧指导')));
+}
+
 async function main() {
   const browser = await launchBrowser();
   try {
@@ -214,9 +252,13 @@ async function main() {
     // Advance the patient's clock explicitly to isolate sampling time from result time.
     await page.addInitScript(() => {
       const raf = window.requestAnimationFrame.bind(window);
+      let frameTime = 0;
       window.requestAnimationFrame = fn => {
         if (fn.name !== 'loop') return raf(fn);
-        window.tickWard = () => fn(performance.now());
+        window.tickWard = (advance = 0) => {
+          frameTime = Math.max(performance.now(), frameTime + advance);
+          fn(frameTime);
+        };
         return 0;
       };
     });
@@ -319,7 +361,40 @@ async function main() {
       const { S, E } = window.__LIFE_GAME;
       return E.finalScore(S);
     }), scoreBefore);
-    await choose('执行电除颤 · 150 J');
+    const chargeStatus = rows.locator('#defibStatus');
+    const toast = page.locator('#toast');
+    assert.match(await chargeStatus.innerText(), /未充电.*预计 7 秒/);
+    await choose('开始充电 · 150 J');
+    assert.match(await chargeStatus.innerText(), /充电中.*剩余 7 秒/);
+    assert.match(await toast.innerText(), /开始充电.*剩余 7 秒/);
+    const chargeStartedAt = await page.evaluate(() => {
+      const { S, E } = window.__LIFE_GAME;
+      return E.defibChargeStart(S);
+    });
+    await choose('充电中 · 150 J');
+    assert.match(await toast.innerText(), /正在重新充电.*剩余 7 秒/);
+    assert.equal(await page.evaluate(() => {
+      const { S, E } = window.__LIFE_GAME;
+      return E.defibChargeStart(S);
+    }), chargeStartedAt);
+    await page.evaluate(() => {
+      const { S, E } = window.__LIFE_GAME;
+      window.tickWard();
+      S.t = E.defibChargeStart(S) + 5;
+      window.tickWard(500);
+    });
+    assert.match(await chargeStatus.innerText(), /充电中.*剩余 2 秒/);
+    await page.evaluate(() => {
+      const { S, E } = window.__LIFE_GAME;
+      S.t = E.defibChargeStart(S) + 7;
+      window.tickWard(500);
+    });
+    assert.equal(await chargeStatus.innerText(), '充电完成');
+    assert.deepEqual(await page.evaluate(() => {
+      const { S, E } = window.__LIFE_GAME;
+      return [E.finalScore(S), S.lastDefibrillationAt ?? null];
+    }), [scoreBefore, null]);
+    await choose('确认放电 · 150 J');
     assert.match(await page.locator('#toast').innerText(), /扣 5 分/);
     assert.deepEqual(await page.evaluate(() => {
       const { S, E } = window.__LIFE_GAME;
@@ -340,8 +415,16 @@ async function main() {
     assert.match(await page.locator('.case-review-log').innerText(), /误用非同步电击.*扣 5 分/);
     await checkSpecialtyIntake(page);
     await checkPotassiumReport(page);
+    await checkExpertGuidance(page);
+    await page.locator('#btnLobby').click();
+    await page.locator('#lobby [data-act="consult"]').click();
+    const bedsBefore = await page.evaluate(() => window.__LIFE_GAME.beds.length);
+    await takeConsult(page, '病例：HX2-eyJ2IjoyLCJjIjoiZ2VuIiwicyI6NzAxMjQ2Nzc5LCJnIjoxMSwiZCI6MywicCI6eyJuIjoi5a6L5by6IiwieCI6IueUtyIsImEiOjcxLCJ3Ijo2MSwiaCI6MTcwfX0-awk9。', /第 3 级/);
+    const imported = await admissionKey(page);
+    assert.deepEqual([imported.seed, imported.patient.name, imported.cases], [701246779, '宋强', ['liverFailure', 'trauma']]);
+    assert.equal(await page.evaluate(() => window.__LIFE_GAME.beds.length), bedsBefore + 1);
     assert.deepEqual(errors, []);
-    console.log('Presentation warmup, emergency intake, report reload, action deductions and specialty handoff passed.');
+    console.log('Presentation warmup, emergency intake, report reload, action deductions, specialty handoff and expert guidance passed.');
   } finally {
     await browser.close();
   }

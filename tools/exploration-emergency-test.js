@@ -78,6 +78,7 @@ for (const [initial, drive] of [[39.4, 0.6], [34.0, -0.6]]) {
   assert.equal(exploration.co, nativeOutput, '有自主循环时错误按压不能增加心排量');
   E.ACTIONS.cpr.apply(exploration);
   assert.equal(exploration.cppProgress, 1, '进行中的按压轮次不会叠加');
+  E.ACTIONS.defib.apply(exploration);
   run(exploration, 30);
   assert.ok(exploration.cprTrauma > 0);
   assert.equal(exploration.rhythm, 'sinus');
@@ -132,6 +133,7 @@ for (const [initial, drive] of [[39.4, 0.6], [34.0, -0.6]]) {
   const circuitOutput = va.co;
   E.ACTIONS.cpr.apply(va);
   assert.equal(va.co, circuitOutput, '误按压不叠加至充足的 VA 回路流量');
+  E.ACTIONS.defib.apply(va);
   run(va, 21 * 60);
   assert.equal(va.death, null);
   assert.equal(va.rhythm, 'asystole');

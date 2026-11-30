@@ -110,7 +110,17 @@ async function main() {
     const recovered = await page.evaluate(() => {
       const { E, S } = window.__LIFE_GAME;
       if (S.rhythm !== 'pulseless_vt') throw Error('病例应以无脉性室速入床');
+      E.ACTIONS.cpr.apply(S);
       E.ACTIONS.defib.apply(S);
+      while (S.running && E.defibChargeRemaining(S) > 0) {
+        E.tick(S, 1);
+        window.CASEGEN.step(S, 1, E);
+      }
+      const random = Math.random;
+      try {
+        Math.random = () => 0;
+        E.ACTIONS.defib.apply(S);
+      } finally { Math.random = random; }
       E.orderTest(S, 'cxr');
       for (let i = 0; i < 302; i++) {
         E.tick(S, 1);

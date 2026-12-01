@@ -25,6 +25,7 @@ function clinicalCase({ genVersion, diff, init, ...spec }) {
   const v9SpecialistIds = new Set(G.MODULES.filter(m => m.since === 9).map(m => m.id));
   const seen = new Set();
   const counts = new Set();
+  const biliaryTypes = new Set();
   for (const id of ids) {
     assert.throws(() => G.generate(5, 2, [id]), /难度 7/);
     assert.throws(() => G.generate(6, 2, [id]), /难度 7/);
@@ -52,6 +53,15 @@ function clinicalCase({ genVersion, diff, init, ...spec }) {
         assert.ok(current.cases.slice(1).every(id => ['hypogly', 'bph', 'asthma'].includes(id)));
         counts.add(current.cases.length);
         if (current.init.rhythm === 'pulseless_vt') assert.equal(current.cases.length, 1);
+      } else if (difficulty === 7 && v10.cases.includes('pancreatitis')) {
+        const { biliaryType, bileDuctStoneRemoved, ...init } = current.init;
+        biliaryTypes.add(biliaryType);
+        assert.equal(bileDuctStoneRemoved, false);
+        assert.ok(!current.comorbidities.includes('胆石症'));
+        assert.deepEqual(clinicalCase({
+          ...current, init, complaint: v10.complaint, comorbidities: v10.comorbidities,
+          admission: { ...current.admission, background: v10.admission.background },
+        }), clinicalCase(v10));
       } else {
         assert.deepEqual(clinicalCase(current), clinicalCase(v10));
       }
@@ -59,6 +69,7 @@ function clinicalCase({ genVersion, diff, init, ...spec }) {
   }
   assert.deepEqual(seen, ids);
   assert.deepEqual(counts, new Set([1, 2, 3]));
+  assert.deepEqual(biliaryTypes, new Set(['none', 'gallbladder', 'duct']));
 }
 
 for (const seed of [66, 76]) {

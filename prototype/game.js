@@ -1812,7 +1812,7 @@ const ACTION_GROUPS = [
   ['resuscitation', '复苏与心律', ['cpr', 'defib', 'cardioversion', 'pace', 'valsalva', 'pericardio', 'pericardialDrain']],
   ['respiratory', '气道与呼吸', ['intubate', 'oxygen', 'oxygen_off', 'extubate', 'needle', 'chestTube']],
   ['trauma', '创伤与止血', ['tourniquet', 'spinal_motion_restriction', 'surgery', 'trauma_hemostasis', 'endoscopy']],
-  ['procedures', '手术与介入', ['pci', 'craniotomy', 'delivery', 'aortic_replacement', 'tevar', 'pe_thrombectomy']],
+  ['procedures', '手术与介入', ['pci', 'craniotomy', 'delivery', 'aortic_replacement', 'tevar', 'pe_thrombectomy', 'ercp']],
   ['support', '床旁支持', ['vascular_access', 'temperature', 'catheter', 'pause_admission_medication', 'hyponatremia_care']],
   ['advanced', '高级支持', []],
   ['blood', '血液净化与中毒', ['dialysis', 'hemoperfusion', 'lavage']],
@@ -1825,6 +1825,7 @@ function actionPanelState(patient) {
     tpeActive: String(!!patient.advancedCare?.tpe?.active),
     bypass: String(E.aorticBypassIndicated(patient)),
     accessAttempt: String(E.accessState(patient).attempt?.id ?? ''),
+    ercpStatus: E.ACTIONS.ercp.visible(patient) ? E.ercpAssessment(patient).status : '',
   };
 }
 
@@ -1842,6 +1843,7 @@ function actionRows(patient) {
   const canRequestObstetrics = ed ? patient.patient.sex === '女' : patient.tags.includes('preeclampsia');
   const actions = new Map(Object.entries(E.ACTIONS)
     .filter(([id]) => id !== 'delivery' || canRequestObstetrics)
+    .filter(([, action]) => !action.visible || action.visible(patient))
     .map(([id, action]) => [id, actionRow(patient, id, action)]));
   actions.set('vascular_access', { n: '血管通路', tag: accessSummaryTag(patient), amt: '查看', run: () => openRoutineAccess(patient) });
   actions.set('pe_thrombectomy', { n: PE_INTERVENTION.name, tag: PE_INTERVENTION.status(patient), amt: money(PE_INTERVENTION.cost),
@@ -1939,6 +1941,10 @@ function actionRow(patient, id, a) {
     return { n: a.name, tag: indication.ok ? '已具备手术依据' : indication.reason,
       amt: money(a.cost), run: () => performAction(id, a) };
   }
+  if (id === 'ercp') {
+    const { status, reason } = E.ercpAssessment(patient);
+    return { n: a.name, tag: reason, amt: status === 'completed' ? '已完成' : money(a.cost), run: () => performAction(id, a) };
+  }
   if (id === 'dialysis' && patient.dialysisUntil > patient.t) return {
     n: a.name, tag: '进行中 · 预计 ' + caseTime(patient.dialysisUntil) + ' 结束', amt: '提前终止',
     run: () => confirmStopDialysis(patient),
@@ -2006,7 +2012,7 @@ function performAction(id, a) {
   }
   const judged = judge(result[2] === 'good' && !result[6] ? assessment : null, result, patient);
   if (ed) {
-    const visibleResult = ['defib', 'cpr', 'oxygen', 'oxygen_off', 'intubate', 'extubate', 'pace', 'catheter', 'craniotomy', 'dialysis',
+    const visibleResult = ['defib', 'cpr', 'oxygen', 'oxygen_off', 'intubate', 'extubate', 'pace', 'catheter', 'craniotomy', 'dialysis', 'ercp',
       'valsalva', 'cardioversion'].includes(id) || (id === 'pci' && hasCoronaryEcgEvidence(patient));
     const documented = result[4] && E.getReport(patient, result[4])?.kind === 'procedure';
     const message = visibleResult || documented || result[2] === 'good' ? result[1] : `${a.name} · 处置回执请结合床旁情况复评`;
@@ -2088,7 +2094,7 @@ function openChecks(patient) {
     { n: '床旁查体', tag: '选部位观察、触诊或听诊', amt: '选择项目', run: () => openExamList(patient) },
     { sec: '辅助检查' },
     ...E.TEST_GROUPS.map(group => {
-      const tests = Object.values(E.TESTS).filter(test => test.group === group.id);
+      const tests = groupTests(patient, group.id);
       return { n: group.name, tag: '', amt: tests.length + ' 项', run: () => openTestGroup(patient, group.id) };
     }),
   ];
@@ -2244,8 +2250,12 @@ function refreshDischargeAssessment(patient, assessment) {
   warning.style.display = 'block';
 }
 
+function groupTests(patient, group) {
+  return Object.entries(E.TESTS).filter(([, test]) => test.group === group && (!test.visible || test.visible(patient)));
+}
+
 function testRows(patient, group) {
-  return Object.entries(E.TESTS).filter(([, test]) => test.group === group && !test.medicationOnly).map(([id, t]) => ({
+  return groupTests(patient, group).filter(([, test]) => !test.medicationOnly).map(([id, t]) => ({
     n: t.name, tag: patient.tests[id] && !patient.tests[id].done ? '待出报告' : t.min + ' min',
     related: E.reports(patient, id).length
       ? { label: '查看上次报告', run: () => openReportType(patient, id) } : null,
@@ -4197,7 +4207,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.61.5';
+const APP_VERSION = '1.61.6';
 /* 官方入口：GitHub Pages 放网页版（每次 push 自动部署），
    Releases 放安装包（CI 构建，固定地址永远最新）。 */
 const OFFICIAL_SITE = 'https://shuangyewu-9264.github.io/xuanhu';
@@ -5330,6 +5340,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.61.6', notes: ['新生成的 N7 胰腺炎病例新增肝胆超声和 ERCP 取石。仅胆总管结石需要取石后出院。'] },
   { v: '1.61.5', notes: ['适当简化了左心衰。'] },
   { v: '1.61.4', notes: ['肺水肿的利尿反应随实际排尿变化，修复久压肺快速复张后的水肿病程。', '统一肺淤血的听诊、影像和出院目标，修正起始氧合、左心衰误报及合并肺栓塞漏诊。'] },
   { v: '1.61.3', notes: ['高级支持新增主动脉内球囊反搏（IABP），支持全量反搏、减频试撤和取出。球囊仍在位时办理出院计为严重失误。'] },

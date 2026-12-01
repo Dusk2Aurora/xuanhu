@@ -44,6 +44,12 @@ function penicillinSkinTestBlocker(S) {
   return '';
 }
 
+function biliaryWorkupVisible(S) {
+  const difficulty = S.intake?.difficulty ?? S.diff ?? S.cas?.diff;
+  const version = S.cas?.genVersion ?? S.genVersion;
+  return !S.cas?.exploration && difficulty === 7 && version >= root.CASEGEN?.BILIARY_PANCREATITIS_VERSION;
+}
+
 const TESTS = {
   penicillin_skin: { group: 'targeted', medicationOnly: true, name: '青霉素皮试', min: 20, cost: 10,
     fields: ['penicillinSkinPositive'], canOrder: S => !S.tests?.penicillin_skin && !penicillinSkinTestBlocker(S), unavailable: penicillinSkinTestBlocker },
@@ -80,6 +86,8 @@ const TESTS = {
     canOrder: S => root.CORONARY_EMERGENCIES?.canOrderAngiography(S),
     unavailable: S => root.CORONARY_EMERGENCIES?.angiographyBlocker(S) || '请先完成急性冠脉综合征评估。' },
   fast: { group: 'imaging', name: '创伤床旁超声（FAST）', min: 5, cost: 150, fields: [], desc: '观察腹腔、盆腔有无游离液体。' },
+  biliary_us: { group: 'imaging', name: '肝胆超声', min: 10, cost: 150, fields: ['gallbladderStone', 'bileDuctStone'],
+    desc: '观察胆囊、胆总管和胆管扩张情况。', visible: biliaryWorkupVisible },
   cthead: { group: 'imaging', name: '头颅 CT 平扫', min: 8, cost: 360, fields: ['epiduralHematomaVolume'],
     desc: '急诊评估颅内出血和占位效应。报告时间为模拟值。' },
   ctpa: { group: 'imaging', name: 'CT 肺动脉造影', min: 30, cost: 650, fields: ['pulmonaryClotBurden'], desc: '检查肺动脉有无充盈缺损。' },
@@ -514,6 +522,19 @@ function imagingRows(S, type, sample) {
       return [row('脾肾间隙', internalFluid(S, 'spleen') || fallFluid ? '见游离液体' : '未见明确游离液体',
         (internalFluid(S, 'spleen') || fallFluid) && '异常'),
         row('盆腔', internalFluid(S, 'ectopic') ? '见游离液体' : '未见明确游离液体', internalFluid(S, 'ectopic') && '异常')];
+    }
+    case 'biliary_us': {
+      const gallbladderStone = S.biliaryType === 'gallbladder';
+      const bileDuctStone = S.biliaryType === 'duct' && !S.bileDuctStoneRemoved;
+      const dilation = root.CASEGEN.biliaryObstructionLoad(S);
+      const dilationFinding = dilation >= 0.75 ? '胆总管扩张' : dilation >= 0.25 ? '胆总管轻度扩张' : '未见明显扩张';
+      Object.assign(sample, { gallbladderStone: Number(gallbladderStone), bileDuctStone: Number(bileDuctStone) });
+      return [
+        row('胆囊', gallbladderStone ? '见结石强回声伴声影' : '未见明确结石', gallbladderStone && '异常'),
+        row('胆总管', bileDuctStone ? '内见结石强回声伴声影' : '未见明确结石', bileDuctStone && '异常'),
+        row('胆总管管径', dilationFinding, dilation >= 0.25 && '异常'),
+        ...(S.bileDuctStoneRemoved ? [row('复查所见', 'ERCP 取石后，胆总管未见明确残余结石')] : []),
+      ];
     }
     case 'cthead': {
       // 病例的血肿负荷为无量纲状态，按本模拟的比例换算为影像估计体积。

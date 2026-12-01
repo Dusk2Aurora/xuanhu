@@ -13,11 +13,12 @@
 (function (root) {
 'use strict';
 const clamp = (x,a,b)=>Math.min(b,Math.max(a,x));
-const VERSION = 11;
+const VERSION = 12;
 const HEATSTROKE_COURSE_VERSION = 8;
 const CASE_FREQUENCY_VERSION = 8;
 const SPECIALIST_CASES_VERSION = 9;
 const SPECIALIST_DIFFICULTY_VERSION = 10;
+const BILIARY_PANCREATITIS_VERSION = 12;
 const EMERGENCY_CASES = root.EMERGENCY_CASES || (typeof module !== 'undefined' && module.exports ? require('./emergency-cases.js') : null);
 const CARDIAC_EMERGENCIES = root.CARDIAC_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./cardiac-emergencies.js') : null);
 const CORONARY_EMERGENCIES = root.CORONARY_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./coronary-emergencies.js') : null);
@@ -1501,6 +1502,51 @@ function heatstrokePresentation(module, seed) {
   };
 }
 
+function biliaryObstructionLoad(S) {
+  if (S.biliaryType !== 'duct') return 0;
+  if (!S.bileDuctStoneRemoved) return 1;
+  if (!Number.isFinite(S.bileDuctStoneRemovedAt)) return 0;
+  const secondsAfterRemoval = Math.max(0, S.t - S.bileDuctStoneRemovedAt);
+  return 2 ** (-secondsAfterRemoval / (45 * 60));
+}
+
+function biliaryPancreatitisPresentation(module, seed) {
+  const rnd = mulberry32(seed ^ 0x62df3b71);
+  const types = ['none', 'gallbladder', 'duct'];
+  const biliaryType = types[Math.floor(rnd() * types.length)];
+  const historyDraw = rnd();
+  const medicalHistory = [];
+  if (biliaryType !== 'none' && historyDraw < 0.25) {
+    medicalHistory.push('曾因上腹不适就诊，记得被告知有胆石，原报告未带');
+  } else if (historyDraw < (biliaryType === 'none' ? 0.15 : 0.55)) {
+    medicalHistory.push('近半年偶有餐后右上腹不适，能自行缓解');
+  }
+
+  const presentation = {
+    ...module,
+    comorbidities: [],
+    medicalHistory,
+    init: { ...module.init, biliaryType, bileDuctStoneRemoved: false },
+  };
+  if (biliaryType !== 'duct') return presentation;
+
+  return {
+    ...presentation,
+    lactateDrive(S) {
+      return module.lactateDrive(S) + 0.006 * biliaryObstructionLoad(S);
+    },
+    advance(S, dtMin, E) {
+      module.advance(S, dtMin, E);
+      const extraLeak = 0.001 * dtMin * biliaryObstructionLoad(S);
+      S.vol = Math.max(2.2, S.vol - extraLeak);
+      S.interstitium = Math.min(24, S.interstitium + extraLeak * 0.5);
+    },
+    check(S, issue = dischargeReason) {
+      return S.bileDuctStoneRemoved ? [] : [issue('胆总管结石梗阻尚未解除', true)];
+    },
+  };
+}
+
 function generate(difficulty, seed, only) {
   return generateVersion(difficulty, seed, VERSION, only);
 }
@@ -1580,6 +1626,10 @@ function generateCase(difficulty, seed, only, genVersion) {
   const heatstrokeIndex = primary.findIndex(m => m.id === 'heatstroke');
   const phasedHeatstroke = genVersion >= HEATSTROKE_COURSE_VERSION && heatstrokeIndex >= 0;
   if (phasedHeatstroke) primary[heatstrokeIndex] = heatstrokePresentation(primary[heatstrokeIndex], actualSeed);
+  if (genVersion >= BILIARY_PANCREATITIS_VERSION && intakeDifficulty === 7) {
+    const pancreatitisIndex = primary.findIndex(m => m.id === 'pancreatitis');
+    if (pancreatitisIndex >= 0) primary[pancreatitisIndex] = biliaryPancreatitisPresentation(primary[pancreatitisIndex], actualSeed);
+  }
   const { sexReq, ageLo, ageHi } = demographics;
 
   const admissionValues = {};
@@ -1788,7 +1838,8 @@ function step(S, dtSec, E) {
   }
 }
 
-const API = { generate, generateVersion, generateLegacy, minimumDifficulty, maximumDifficulty, admissionNarrative, vascularTone, step, MODULES, BASE, VERSION };
+const API = { generate, generateVersion, generateLegacy, minimumDifficulty, maximumDifficulty, admissionNarrative, vascularTone, step,
+  biliaryObstructionLoad, MODULES, BASE, VERSION, BILIARY_PANCREATITIS_VERSION };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 root.CASEGEN = API;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -593,6 +593,17 @@ function craniotomyAssessment(S) {
   return pending ?? { ok: false, status: 'contraindicated', reason: 'CT 显示小血肿，本次神经查体未达到手术指征；请继续严密观察及复查 CT' };
 }
 
+function ercpAssessment(S) {
+  if (!S.running || S.death || S.discharged || S.dischargeOutcome) return { status: 'ended', reason: '当前病例已结束' };
+  if (!TESTS.biliary_us.visible(S)) return { status: 'unavailable', reason: '本床未开放 ERCP 取石' };
+  if (S.bileDuctStoneRemoved) return { status: 'completed', reason: '胆总管结石已取出' };
+  const report = reports(S, 'biliary_us').at(-1);
+  if (report?.values?.bileDuctStone === 1) return { status: 'indicated', reason: '本床肝胆超声已证实胆总管结石' };
+  if (S.tests?.biliary_us && !S.tests.biliary_us.done) return { status: 'pending', reason: '肝胆超声待回报' };
+  if (report?.values?.bileDuctStone === 0) return { status: 'contraindicated', reason: '本床肝胆超声未见胆总管结石' };
+  return { status: 'requiresImaging', reason: '请先取得本床肝胆超声报告' };
+}
+
 const ACTIONS = {
   ...EMERGENCY_CASES?.actions({ setBleedingRate, resolveProcedure }),
   ...CARDIAC_EMERGENCIES?.actions({ hasPulse, bp, restoreSinusRhythm, refreshCardiacCirculation, updateCirculation,
@@ -973,6 +984,26 @@ const ACTIONS = {
       if (!S.tags.includes('hypona')) { S.log.push(['操作', '当前病例无噻嗪相关低钠指征', 'info']); return; }
       S.hyponatremiaCauseControlled = true;
       S.log.push(['操作', '停用噻嗪并限制饮水，继续监测血钠', 'good']);
+    },
+  },
+  ercp: {
+    name: 'ERCP 取石', cost: 3200, visible: TESTS.biliary_us.visible,
+    desc: '根据本床肝胆超声报告评估胆总管取石指征。',
+    apply: (S) => {
+      const { status, reason } = ercpAssessment(S);
+      if (status !== 'indicated') {
+        if (status === 'contraindicated') deductActionScore(S, 4, `ERCP 取石未启动：${reason}`);
+        else S.log.push(['操作', reason, status === 'completed' ? 'info' : 'warn', S.t]);
+        return;
+      }
+      chargeProcedure(S, ACTIONS.ercp.cost, true);
+      S.bileDuctStoneRemoved = true;
+      S.bileDuctStoneRemovedAt = S.t;
+      const report = appendReport(S, { type: 'ercp', kind: 'procedure', name: ACTIONS.ercp.name,
+        sampledAt: S.t, reportedAt: S.t, rows: [
+          { label: '胆总管', value: '结石已取出，胆汁引流通畅' },
+        ] });
+      S.log.push(['操作', 'ERCP 取石成功，胆总管梗阻解除', 'good', S.t, report.id]);
     },
   },
   endoscopy: {
@@ -4918,7 +4949,7 @@ function orderTest(S, id) {
   const T = TESTS[id];
   const current = S.tests[id];
   if (current && !current.done) return current.readyAt;
-  if (T.canOrder && !T.canOrder(S)) return null;
+  if ((T.visible && !T.visible(S)) || (T.canOrder && !T.canOrder(S))) return null;
   const readyAt = S.t + T.min * 60;
   const sample = id === 'cxr' ? Object.freeze({ sampledAt: S.t, findings: chestXrayFindings(S) }) : testSample(S, id);
   S.cost += T.cost;
@@ -5085,7 +5116,7 @@ const API = {
               eegReading: ADVANCED.eegReading, aorticBypassIndicated, aorticBypassReady, aorticPerfusionStable,
               dischargeCheck, signDischarge, glucoseDischargeTarget, glucoseReviewStatus, potassiumTarget, renalDischargeLimits,
               convulsionSigns, bedsideMentalSigns, conditionReviewBaseline, conditionReviewChange,
-              EXAMS, EXAM_GROUPS, TEST_GROUPS, examine, reports, getReport, knownResults, craniotomyAssessment,
+              EXAMS, EXAM_GROUPS, TEST_GROUPS, examine, reports, getReport, knownResults, craniotomyAssessment, ercpAssessment,
               auscultate, orderTest, pollTests, testValue, chestXrayReports, restoreChestXrayReports,
               computeMap, fmt, endCase, deathAttribution, setBleedingRate, restoreBleeding, caseDifficulty, allowsRiskyActions, procedureRisk, procedureRetryBlock, resolveProcedure,
               benzodiazepineExposure, restoreBenzodiazepines, temperatureStatus, surfaceTemperatureBlocker, restoreTemperature, infusionDetails, infusionProgress, formattedBloodOrVolume, drugActivity, infusedDrugActivity: drugActivity,

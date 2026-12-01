@@ -54,7 +54,7 @@ const sections = [
     caseRule('ptx', '胸腔压力负荷 ≤20%。仍有压力负荷时须完成胸腔闭式引流。压力负荷 >20% 或仍有负荷且未引流均属重大问题。'),
     caseRule('tamponade', '心包压力负荷 ≤15%，>25% 属重大问题。'),
     caseRule('htnEmergency', `收缩压 ≤160 mmHg，血管收缩驱动（模拟值）≤${generator.vascularTone({}).limit}。`),
-    caseRule('pancreatitis', `${volume('pancreatitis')}，${urine('pancreatitis')}。`),
+    caseRule('pancreatitis', `${volume('pancreatitis')}，${urine('pancreatitis')}。新生成的 N7 病例可用肝胆超声评估结石位置。无明确胆源性证据、仅见胆囊结石两类，满足其他条件即可出院。胆总管结石须经 ERCP 取出；仍有胆总管结石时签字出院属重大问题。`),
     caseRule('hhs', `血清渗透压 <300 mOsm/kg（2 × 血钠 + 血糖 + 尿素氮），尿量 >${modules.hhs.measures.urinePerKg} mL/kg/h，并达到通用指标所列的血钠及意识门槛。`),
     caseRule('hyponatremia', '控制病因（停用噻嗪并限制饮水），血钠 130–145 mmol/L，GCS 15 分。仍有抽搐属重大问题。'),
     caseRule('seizure', '抽搐停止。仍有抽搐属重大问题。'),

@@ -48,14 +48,14 @@ async function checkSpecialtyIntake(page) {
   await enterWard(page, { admit: true });
   const seventh = await admissionKey(page);
   assert.deepEqual(seventh.cases, ['nstemi', 'bph', 'asthma']);
-  assert.deepEqual([seventh.seed, seventh.genVersion, seventh.diff, seventh.intakeDifficulty, seventh.known], [212, 11, 7, 7, 0]);
+  assert.deepEqual([seventh.seed, seventh.genVersion, seventh.diff, seventh.intakeDifficulty, seventh.known], [212, 12, 7, 7, 0]);
 
   await openConsult(page);
   await page.locator('#cMake').click();
   const currentConsult = await page.locator('#cShareOut').inputValue();
   assert.match(currentConsult, /^HX2-/);
   const shared = await page.evaluate(code => window.SHARE.parse(code).data, currentConsult);
-  assert.deepEqual([shared.g, shared.d, shared.sc], [11, 7, undefined]);
+  assert.deepEqual([shared.g, shared.d, shared.sc], [12, 7, undefined]);
   await takeConsult(page, currentConsult, /第 7 级 · 专科首诊/);
   assert.deepEqual(await admissionKey(page), seventh);
 

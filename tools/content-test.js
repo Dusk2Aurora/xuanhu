@@ -483,8 +483,8 @@ for (let version = 1; version <= G.VERSION; version++) {
       if (version === 1 && seed === 0) delete data.g;
       const replay = share.rebuild(data, E);
       assert.deepEqual(replay.cas.cases, original.cas.cases);
-      // N1–N6 的第 11 版接诊按等价的第 10 版规则导出，入院生理数据须逐项一致。
-      const exportVersion = version === 11 ? 10 : version;
+      // N1–N6 的第 11、12 版接诊按等价的第 10 版规则导出，入院生理数据须逐项一致。
+      const exportVersion = [11, 12].includes(version) ? 10 : version;
       assert.equal(replay.cas.genVersion, exportVersion);
       assert.deepEqual(replay.cas.init, { ...original.cas.init, genVersion: exportVersion });
       assert.deepEqual(replay.cas.admission, original.cas.admission);
@@ -777,11 +777,144 @@ function checkCombinedDischarge() {
   runCare(restored, treated.t + 3600);
 }
 
+function checkBiliaryPancreatitis() {
+  const ultrasound = 'biliary_us';
+  const ercp = E.ACTIONS.ercp;
+  const stoneReason = /胆总管.*结石/;
+  const restore = S => {
+    const saved = JSON.parse(JSON.stringify({ ...S, cas: undefined }));
+    const restored = Object.assign(E.create(S.cas, S.patient), saved);
+    E.restorePatient(restored, saved);
+    E.restoreDischargeObservation(restored, saved);
+    return restored;
+  };
+  const advanceCare = (S, stop) => {
+    while (S.running && S.t < 6 * 3600 && !stop()) {
+      for (const id of S.cas.cases) TREAT[id](S, S.t);
+      step(S);
+    }
+    assert.ok(stop(), E.dischargeCheck(S).reasons.join('；'));
+  };
+
+  const oldCode = 'HX2-eyJ2IjoyLCJjIjoiZ2VuIiwicyI6MzA1MjksImciOjExLCJkIjo3LCJwIjp7Im4iOiLlvKDmtakiLCJ4Ijoi55S3IiwiYSI6MzksInciOjg2LCJoIjoxNzl9fQ-z78m';
+  const legacy = share.rebuild(share.parse(oldCode).data, E);
+  assert.equal(legacy.cas.genVersion, 11);
+  assert.equal(legacy.patient.name, '张浩');
+  assert.deepEqual(legacy.cas.cases, ['pancreatitis', 'edema', 'aki']);
+  assert.equal(legacy.biliaryType, undefined);
+  assert.equal(E.orderTest(legacy, ultrasound), null);
+  assert.equal(E.ercpAssessment(legacy).status, 'unavailable');
+  const legacyReasons = E.dischargeCheck(legacy).reasons.join('；');
+  assert.match(legacyReasons, /有效循环血量.*尿量.*肌酐/);
+  assert.doesNotMatch(legacyReasons, stoneReason);
+  Object.assign(legacy, G.BASE, { ph: 7.4 });
+  E.restoreDischargeObservation(legacy, legacy);
+  const observation = E.dischargeCheck(legacy);
+  assert.match(observation.reasons.join('；'), /急性肾损伤需连续留观/);
+  legacy.t = observation.observationEndsAt;
+  assert.equal(E.signDischarge(legacy).status, 'normal');
+
+  const lowerDifficulty = E.create(G.generateVersion(6, 148, 12, ['pancreatitis']));
+  assert.equal(E.orderTest(lowerDifficulty, ultrasound), null);
+  assert.equal(E.ercpAssessment(lowerDifficulty).status, 'unavailable');
+  const unrelated = E.create(G.generateVersion(7, 212, 12));
+  assert.ok(!unrelated.tags.includes('pancreatitis'));
+  assert.equal(E.TESTS[ultrasound].visible(unrelated), true);
+  assert.equal(ercp.visible(unrelated), true);
+  unrelated.t = E.orderTest(unrelated, ultrasound);
+  E.pollTests(unrelated);
+  assert.deepEqual(E.reports(unrelated, ultrasound)[0].values, { gallbladderStone: 0, bileDuctStone: 0 });
+
+  for (const [seed, type, gallbladderStone, bileDuctStone] of [
+    [148, 'none', 0, 0], [263, 'gallbladder', 1, 0], [273, 'duct', 0, 1],
+  ]) {
+    const spec = G.generateVersion(7, seed, 12);
+    assert.ok(spec.cases.includes('pancreatitis'));
+    const original = E.create(spec, spec.patient);
+    const { ok, data } = share.parse(share.make(original));
+    assert.ok(ok);
+    assert.deepEqual([data.s, data.g, data.d], [seed, 12, 7]);
+    const S = share.rebuild(data, E);
+    assert.deepEqual(S.cas.cases, spec.cases);
+    assert.deepEqual(S.cas.admission, spec.admission);
+    assert.deepEqual(S.patient, spec.patient);
+    assert.equal(S.biliaryType, type);
+    assert.equal(S.bileDuctStoneRemoved, false);
+
+    if (!bileDuctStone) {
+      const unscanned = restore(S);
+      advanceCare(unscanned, () => E.dischargeCheck(unscanned).ok);
+      assert.equal(E.reports(unscanned, ultrasound).length, 0);
+      assert.equal(E.signDischarge(unscanned).status, 'normal');
+    } else {
+      assert.match(E.dischargeCheck(S).majorReasons.join('；'), stoneReason);
+    }
+
+    assert.equal(E.ercpAssessment(S).status, 'requiresImaging');
+    ercp.apply(S);
+    assert.equal(S.cost, 0);
+    const readyAt = E.orderTest(S, ultrasound);
+    assert.ok(readyAt > S.t);
+    assert.equal(E.orderTest(S, ultrasound), readyAt);
+    assert.equal(E.ercpAssessment(S).status, 'pending');
+    ercp.apply(S);
+    assert.equal(S.cost, E.TESTS[ultrasound].cost);
+    assert.equal(E.reports(S, ultrasound).length, 0);
+    advanceCare(S, () => E.reports(S, ultrasound).length === 1);
+    const [report] = E.reports(S, ultrasound);
+    assert.deepEqual(report.values, { gallbladderStone, bileDuctStone });
+
+    if (!bileDuctStone) {
+      const cost = S.cost;
+      assert.equal(E.ercpAssessment(S).status, 'contraindicated');
+      ercp.apply(S);
+      assert.equal(S.cost, cost);
+      assert.equal(S.bileDuctStoneRemoved, false);
+      assert.equal(E.reports(S, 'ercp').length, 0);
+      continue;
+    }
+
+    advanceCare(S, () => {
+      const { reasons } = E.dischargeCheck(S);
+      return reasons.length === 1 && stoneReason.test(reasons[0]);
+    });
+    const premature = E.signDischarge(restore(S));
+    assert.equal(premature.status, 'failed');
+    assert.match(premature.majorReasons.join('；'), stoneReason);
+
+    E.orderTest(S, ultrasound);
+    assert.equal(E.ercpAssessment(S).status, 'indicated');
+    const cost = S.cost;
+    ercp.apply(S);
+    assert.equal(S.bileDuctStoneRemoved, true);
+    assert.equal(S.bileDuctStoneRemovedAt, S.t);
+    assert.equal(S.cost, cost + ercp.cost);
+    assert.equal(E.reports(S, 'ercp').length, 1);
+    assert.equal(E.dischargeCheck(S).ok, true);
+
+    const restored = restore(S);
+    assert.equal(restored.bileDuctStoneRemovedAt, S.t);
+    ercp.apply(restored);
+    assert.equal(restored.cost, S.cost);
+    assert.equal(E.reports(restored, 'ercp').length, 1);
+    advanceCare(restored, () => E.reports(restored, ultrasound).length === 2);
+    E.orderTest(restored, ultrasound);
+    advanceCare(restored, () => E.reports(restored, ultrasound).length === 3);
+    const scans = E.reports(restored, ultrasound);
+    assert.deepEqual(scans.map(scan => scan.values.bileDuctStone), [1, 1, 0]);
+    assert.equal(scans[1].sampledAt, restored.bileDuctStoneRemovedAt);
+    assert.ok(scans[1].reportedAt > restored.bileDuctStoneRemovedAt);
+    assert.match(scans[2].rows.map(row => row.value).join('；'), /取石后.*未见明确残余结石/);
+    assert.equal(E.signDischarge(restored).status, 'normal');
+  }
+}
+
 if (require.main === module) {
   checkEmergencyCases();
   checkStandardRescueCare();
   checkHeatstrokeCourseAndFrequency();
   checkCombinedDischarge();
+  checkBiliaryPancreatitis();
   for (const sub of substances.ALL) {
     const exposure = sub.cls === '病毒' || sub.cls === '细菌';
     assert.ok(Number.isFinite(sub.cost) && (exposure ? sub.cost === 0 : sub.cost > 0),

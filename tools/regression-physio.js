@@ -116,17 +116,160 @@ const out = [];
 function check(name, ok, detail) { out.push({ name, ok, detail }); }
 
 {
-  const bed = E.create({ id: 'lavage-feedback', init: { ...G.BASE } });
-  E.ACTIONS.lavage.apply(bed);
-  const noToxin = bed.log.at(-1)[2] === 'warn';
-  bed.tca = 0.4;
-  E.ACTIONS.lavage.apply(bed);
-  const removed = Math.abs(bed.tca - 0.15) < 1e-9 && bed.log.at(-1)[2] === 'good';
-  bed.t = 3601;
-  E.ACTIONS.lavage.apply(bed);
-  check('洗胃回执区分无可清除毒物、已清除和超过时间窗', noToxin && removed &&
-    Math.abs(bed.tca - 0.15) < 1e-9 && bed.log.at(-1)[1].includes('超过'),
-    '窗口内有毒物才提示清除；超过一小时保留原毒物负荷');
+  const exposure = { id: 'apap', route: '口服', minutesBefore: 15, remaining: 0.25 };
+  const makeBed = (ingestions = [exposure]) => E.create({
+    id: 'lavage-feedback',
+    init: { ...G.BASE, apapLoad: 0.6, tox: { apap: 3000 }, gastricIngestions: ingestions },
+  });
+  const procedure = E.ACTIONS.lavage;
+  const assessment = E.lavageAssessment;
+  const stomach = bed => bed.gastricIngestions[0].remaining;
+  const advance = (bed, seconds) => {
+    while (seconds > 0) {
+      const step = Math.min(seconds, 10);
+      E.tick(bed, step);
+      seconds -= step;
+    }
+  };
+
+  const systemic = makeBed([]);
+  systemic.tca = 0.4;
+  const nonoral = makeBed([{ ...exposure, route: '静脉注射' }]);
+  const contraindicated = makeBed([{ ...exposure, contraindicated: true }]);
+  const delayed = makeBed();
+  delayed.t = 45 * 60 - 1;
+  assert.equal(assessment(delayed).status, 'ready');
+  delayed.t += 2;
+  const drowsy = makeBed();
+  drowsy.gcs = 12;
+
+  for (const [bed, status] of [
+    [systemic, 'no-ingestion'], [nonoral, 'no-ingestion'], [contraindicated, 'contraindicated'],
+    [delayed, 'expired'], [drowsy, 'airway'],
+  ]) {
+    const { cost, tca } = bed;
+    const apap = bed.tox.apap;
+    const apapLoad = bed.apapLoad;
+    const gastric = structuredClone(bed.gastricIngestions);
+    const blocked = assessment(bed);
+    assert.equal(blocked.status, status);
+    assert.equal(blocked.ok, false);
+    procedure.apply(bed);
+    assert.ok(bed.log.at(-1)[1].includes(blocked.reason), status);
+    assert.equal(bed.cost, cost);
+    assert.equal(bed.tox.apap, apap);
+    assert.equal(bed.apapLoad, apapLoad);
+    assert.equal(bed.tca, tca);
+    assert.deepEqual(bed.gastricIngestions, gastric);
+  }
+  E.ACTIONS.intubate.apply(drowsy);
+  assert.equal(assessment(drowsy).status, 'ready');
+
+  for (const airway of [{ rr: 9 }, { seizure: 0.21 }]) {
+    const bed = Object.assign(makeBed(), airway);
+    assert.equal(assessment(bed).status, 'airway');
+    E.ACTIONS.intubate.apply(bed);
+    assert.equal(assessment(bed).status, 'ready');
+  }
+
+  const depleted = makeBed([{ ...exposure, remaining: 0.004 }]);
+  for (const bed of [systemic, nonoral, contraindicated, delayed, depleted]) {
+    bed.gcs = 12;
+    E.ACTIONS.intubate.apply(bed);
+    assert.ok(!bed.vent);
+    assert.match(bed.log.at(-1)[1], /暂不插管/);
+  }
+  const protectedAirway = makeBed();
+  protectedAirway.gcs = 13;
+  assert.equal(assessment(protectedAirway).status, 'ready');
+  E.ACTIONS.intubate.apply(protectedAirway);
+  assert.ok(!protectedAirway.vent);
+  const pulseless = makeBed();
+  pulseless.rhythm = 'asystole';
+  assert.equal(assessment(pulseless).status, 'airway');
+  E.ACTIONS.intubate.apply(pulseless);
+  assert.ok(!pulseless.vent);
+
+  const combined = [exposure, { ...exposure, id: 'tca', remaining: 0.20 }];
+  const treatment = makeBed(combined), control = makeBed(combined);
+  const initialCost = treatment.cost;
+  const initialGastric = stomach(treatment);
+  const initialSystemic = treatment.apapLoad;
+  const initialTca = treatment.tca;
+  assert.equal(procedure.apply(treatment).status, 'running');
+  assert.equal(assessment(treatment).remainingSeconds, 5 * 60);
+  assert.equal(stomach(treatment), initialGastric);
+  assert.equal(treatment.apapLoad, initialSystemic);
+  assert.equal(treatment.tca, initialTca);
+  assert.equal(treatment.cost, initialCost + procedure.cost);
+  procedure.apply(treatment);
+  assert.equal(treatment.cost, initialCost + procedure.cost);
+  advance(treatment, 90);
+  advance(control, 90);
+  assert.ok(stomach(treatment) < stomach(control));
+  assert.ok(treatment.apapLoad < control.apapLoad);
+  assert.ok(treatment.tca < control.tca);
+  assert.equal(E.stopLavage(treatment).status, 'stopped');
+  advance(treatment, 30);
+  advance(control, 30);
+  assert.equal(assessment(treatment).status, 'ready');
+  assert.equal(procedure.apply(treatment).status, 'running');
+  assert.equal(assessment(treatment).remainingSeconds, 210);
+  assert.equal(treatment.cost, initialCost + procedure.cost);
+
+  const { cas, ...state } = treatment;
+  const saved = JSON.parse(JSON.stringify(state));
+  const restored = Object.assign(E.create(cas), saved);
+  E.restorePatient(restored, saved);
+  assert.deepEqual(assessment(restored), assessment(treatment));
+  assert.equal(stomach(restored), stomach(treatment));
+  for (const bed of [treatment, restored]) {
+    advance(bed, 209);
+    assert.equal(assessment(bed).status, 'running');
+    advance(bed, 1);
+    assert.equal(assessment(bed).status, 'completed');
+    const gastric = stomach(bed);
+    procedure.apply(bed);
+    assert.equal(stomach(bed), gastric);
+    assert.equal(bed.cost, initialCost + procedure.cost);
+  }
+  advance(control, 210);
+  assert.ok(stomach(treatment) < stomach(control));
+  assert.ok(treatment.apapLoad < control.apapLoad);
+  assert.ok(treatment.tca < control.tca);
+  assert.ok(treatment.gastricIngestions.every((entry, i) => entry.removed > 0 &&
+    entry.removed <= combined[i].remaining * 0.60));
+  assert.equal(treatment.tox.apap, control.tox.apap, '院内给药路径不受胃内暴露清除影响');
+  assert.equal(stomach(restored), stomach(treatment));
+  assert.equal(restored.apapLoad, treatment.apapLoad);
+
+  const expiredMidCourse = makeBed();
+  expiredMidCourse.t = 45 * 60 - 20;
+  assert.equal(procedure.apply(expiredMidCourse).status, 'running');
+  advance(expiredMidCourse, 30);
+  assert.equal(assessment(expiredMidCourse).status, 'expired');
+  assert.ok(expiredMidCourse.gastricIngestions[0].removed > 0);
+  const removedAtDeadline = expiredMidCourse.gastricIngestions[0].removed;
+  procedure.apply(expiredMidCourse);
+  advance(expiredMidCourse, 60);
+  assert.equal(expiredMidCourse.gastricIngestions[0].removed, removedAtDeadline);
+
+  const changedAirway = makeBed();
+  assert.equal(procedure.apply(changedAirway).status, 'running');
+  advance(changedAirway, 10);
+  changedAirway.gcs = 8;
+  const removedBeforeInterruption = changedAirway.gastricIngestions[0].removed;
+  advance(changedAirway, 10);
+  assert.equal(changedAirway.gastricIngestions[0].removed, removedBeforeInterruption);
+  assert.match(changedAirway.log.at(-1)[1], /洗胃已停止.*气道/);
+
+  const { gastricIngestions, lavage, ...legacySave } = saved;
+  const legacy = Object.assign(E.create(cas), legacySave);
+  E.restorePatient(legacy, legacySave);
+  assert.equal(assessment(legacy).status, 'no-ingestion');
+  assert.equal(legacy.apapLoad, legacySave.apapLoad);
+  check('洗胃按摄入时间、胃内残留及气道状态启动', true, '验证过窗、非口服、禁忌与插管后复评');
+  check('洗胃分时清除、停后可续作，读档仅结算一次', true, '对照床显示胃内残留及后续系统暴露的差异');
 }
 
 {

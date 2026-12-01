@@ -174,7 +174,7 @@ function startEcmo(S) {
   // 复现三环类生成病例的长程审查，遇到室颤即在允许的间隔内除颤。
   const random = Math.random;
   try {
-    const cas = G.generate(7, 41, ['tca']);
+    const cas = G.generateVersion(7, 41, 12, ['tca']);
     for (let seed = 1; seed <= 5; seed++) {
       let draw = seed;
       Math.random = () => (draw = (Math.imul(1664525, draw) + 1013904223) >>> 0) / 4294967296;

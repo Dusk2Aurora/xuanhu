@@ -21,7 +21,10 @@ function clinicalCase({ genVersion, diff, init, ...spec }) {
   const ids = new Set(['aorticDissection','aorticDissectionB','mtxDelayed','digoxinTox','warfarinBleed',
     'dabigatranBleed','fibrinogenBleed','thyroid','myxedema','tca','atrialFibrillationRvr','avnrt',
     'completeHeartBlock','monomorphicVt','nstemi','inferiorRvMi']);
-  assert.deepEqual(new Set(G.MODULES.filter(m => G.minimumDifficulty(m) === 7).map(m => m.id)), ids);
+  const specialistIds = version => new Set(G.MODULES.filter(m => (m.since ?? 1) <= version &&
+    G.minimumDifficulty(m, version) === 7).map(m => m.id));
+  assert.deepEqual(specialistIds(13), ids);
+  assert.deepEqual(specialistIds(G.VERSION), new Set([...ids, 'amnioticFluidEmbolism']));
   const v9SpecialistIds = new Set(G.MODULES.filter(m => m.since === 9).map(m => m.id));
   const seen = new Set();
   const counts = new Set();
@@ -33,43 +36,81 @@ function clinicalCase({ genVersion, diff, init, ...spec }) {
     assert.deepEqual(G.generateVersion(6, 2, 9, [id]).cases, [id]);
     if (!v9SpecialistIds.has(id)) assert.deepEqual(G.generateVersion(5, 2, 8, [id]).cases, [id]);
   }
+  for (let difficulty = 1; difficulty < 7; difficulty++) {
+    assert.throws(() => G.generate(difficulty, 2, ['amnioticFluidEmbolism']), /难度 7/);
+  }
   for (let difficulty = 1; difficulty <= 7; difficulty++) {
     for (let seed = 0; seed < 2048; seed++) {
-      const current = G.generate(difficulty, seed);
+      const v12 = G.generateVersion(difficulty, seed, 12);
       const oldDifficulty = difficulty < 6 ? difficulty : difficulty - 1;
       const old = G.generateVersion(oldDifficulty, seed, 9);
       const v10 = G.generateVersion(difficulty, seed, 10);
-      assert.equal(current.diff, difficulty);
-      assert.equal(current.init.diff, difficulty);
-      if (difficulty < 7) assert.ok(current.cases.every(id => !ids.has(id)));
-      else for (const id of current.cases.filter(id => ids.has(id))) seen.add(id);
+      assert.equal(v12.diff, difficulty);
+      assert.equal(v12.init.diff, difficulty);
+      if (difficulty < 7) assert.ok(v12.cases.every(id => !ids.has(id)));
+      else for (const id of v12.cases.filter(id => ids.has(id))) seen.add(id);
       if (v10.cases.some(id => v9SpecialistIds.has(id))) assert.equal(v10.cases.length, 1);
       assert.deepEqual(v10.cases, old.cases);
       assert.deepEqual(v10.patient, old.patient);
       if (difficulty >= 6) assert.deepEqual(clinicalCase(v10), clinicalCase(old));
       if (difficulty === 7 && v10.cases.some(id => ids.has(id))) {
-        assert.equal(current.cases[0], v10.cases.find(id => ids.has(id)));
-        assert.equal(new Set(current.cases).size, current.cases.length);
-        assert.ok(current.cases.slice(1).every(id => ['hypogly', 'bph', 'asthma'].includes(id)));
-        counts.add(current.cases.length);
-        if (current.init.rhythm === 'pulseless_vt') assert.equal(current.cases.length, 1);
+        assert.equal(v12.cases[0], v10.cases.find(id => ids.has(id)));
+        assert.equal(new Set(v12.cases).size, v12.cases.length);
+        assert.ok(v12.cases.slice(1).every(id => ['hypogly', 'bph', 'asthma'].includes(id)));
+        counts.add(v12.cases.length);
+        if (v12.init.rhythm === 'pulseless_vt') assert.equal(v12.cases.length, 1);
       } else if (difficulty === 7 && v10.cases.includes('pancreatitis')) {
-        const { biliaryType, bileDuctStoneRemoved, ...init } = current.init;
+        const { biliaryType, bileDuctStoneRemoved, ...init } = v12.init;
         biliaryTypes.add(biliaryType);
         assert.equal(bileDuctStoneRemoved, false);
-        assert.ok(!current.comorbidities.includes('胆石症'));
+        assert.ok(!v12.comorbidities.includes('胆石症'));
         assert.deepEqual(clinicalCase({
-          ...current, init, complaint: v10.complaint, comorbidities: v10.comorbidities,
-          admission: { ...current.admission, background: v10.admission.background },
+          ...v12, init, complaint: v10.complaint, comorbidities: v10.comorbidities,
+          admission: { ...v12.admission, background: v10.admission.background },
         }), clinicalCase(v10));
       } else {
-        assert.deepEqual(clinicalCase(current), clinicalCase(v10));
+        assert.deepEqual(clinicalCase(v12), clinicalCase(v10));
       }
     }
   }
   assert.deepEqual(seen, ids);
   assert.deepEqual(counts, new Set([1, 2, 3]));
   assert.deepEqual(biliaryTypes, new Set(['none', 'gallbladder', 'duct']));
+}
+
+for (const [id, difficulty] of [['apap', 6], ['tca', 7]]) {
+  const statuses = new Set();
+  for (let seed = 0; seed < 40; seed++) {
+    const original = G.generateVersion(difficulty, seed, 12, [id]);
+    const current = G.generateVersion(difficulty, seed, 13, [id]);
+    assert.deepEqual(current.cases, original.cases);
+    assert.deepEqual(current.patient, original.patient);
+    assert.equal(original.init.gastricIngestions, undefined);
+    const [ingestion] = current.init.gastricIngestions;
+    assert.equal(ingestion.id, id);
+    assert.equal(ingestion.route, '口服');
+    const history = current.admission.history.find(entry => entry.moduleId === id && entry.section === 'medications');
+    assert.equal(history.minutesBefore, ingestion.minutesBefore);
+
+    const bed = E.create(current);
+    const status = E.lavageAssessment(bed).status;
+    assert.equal(status, ingestion.minutesBefore > 60 ? 'expired' : bed.gcs <= 12 ? 'airway' : 'ready');
+    statuses.add(status);
+  }
+  assert.ok(statuses.has('expired'));
+  assert.ok(statuses.has('airway') || statuses.has('ready'));
+}
+
+{
+  for (const version of [13, G.VERSION]) {
+    const original = E.create(G.generateVersion(6, 502, version));
+    const parsed = SHARE.parse(SHARE.make(original));
+    assert.equal(parsed.data.g, version);
+    const rebuilt = SHARE.rebuild(parsed.data, E);
+    assert.ok(original.gastricIngestions.some(entry => entry.id === 'apap' && entry.remaining > 0));
+    assert.deepEqual(rebuilt.gastricIngestions, original.gastricIngestions);
+    assert.deepEqual(rebuilt.cas.admission, original.cas.admission);
+  }
 }
 
 for (const seed of [66, 76]) {
@@ -159,7 +200,7 @@ assert.match(fireExposure, /火场.*烟气/);
 assert.match(fireExposure, /火场.*高温/);
 assert.doesNotMatch(fireExposure, /燃气热水器|四小时/);
 
-const ingestion = E.create(G.generate(7, 42, ['tca', 'apap']));
+const ingestion = E.create(G.generateVersion(7, 42, 12, ['tca', 'apap']));
 assert.equal(I.view(ingestion).chief.source, 'ems');
 ingestion.gcs = 15;
 const ingested = I.ask(ingestion, 'patient', 'medications').evidence;

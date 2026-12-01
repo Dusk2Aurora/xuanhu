@@ -10,6 +10,7 @@ const emergency = require('../prototype/emergency-cases');
 const minute = 60;
 const deadline = 360 * minute;
 const n7 = 7;
+const afeId = 'amnioticFluidEmbolism';
 const primaryIds = G.MODULES.filter(module => G.minimumDifficulty(module) === n7).map(module => module.id);
 
 const act = (S, id) => E.ACTIONS[id].apply(S);
@@ -195,11 +196,58 @@ function tricyclic(S) {
   if (S.tca > 0.25 && S.ph < 7.55 && sinceOrder(S, 'bicarb') >= 30) medicine(S, 'bicarb', 150, '静推');
 }
 
+function ensureAccess(S) {
+  const access = E.accessState(S);
+  if (!access.available && !access.attempt) E.startAccess(S, S.map < 50 || S.glu < 3.3 ? 'io' : 'piv');
+}
+
+function rescueArrest(S) {
+  if (S.centralPulseCheck?.rhythm !== S.rhythm) E.examine(S, 'central_pulse');
+  if (!(S.cprUntil > S.t) && !E.advancedDevice(S, 'vaEcmo').active) act(S, 'cpr');
+  if (['vf', 'pulseless_vt'].includes(S.rhythm) &&
+      (!Number.isFinite(E.defibChargeStart(S)) || E.defibChargeRemaining(S) === 0)) act(S, 'defib');
+}
+
+function afeCare(S, { bloodProductsFrom = 0, ecmo = false } = {}) {
+  ensureAccess(S);
+  if (E.isArrest(S)) {
+    rescueArrest(S);
+    if (sinceOrder(S, 'epi') >= 4 * minute) medicine(S, 'epi');
+  }
+  test(S, 'echo');
+  test(S, 'abg');
+  if (!S.tests.coag || S.tests.coag.done && E.reports(S, 'coag').length < 3) E.orderTest(S, 'coag');
+  const pressure = E.bp(S);
+  breathing(S, pressure);
+  const norepi = E.pumpRate(S, 'norepi');
+  if (!norepi && pressure.map < 65) medicine(S, 'norepi', 8);
+  else if (norepi && pressure.map < 60 && norepi < 16 && sinceOrder(S, 'norepi') >= minute) medicine(S, 'norepi', 16);
+  else if (norepi && pressure.map >= 80 && pressure.sys >= 100) E.stopPump(S, 'norepi');
+
+  const device = E.advancedDevice(S, 'vaEcmo');
+  if (ecmo && device.startedAt == null && (E.isArrest(S) || pressure.map < 55 && norepi >= 16)) {
+    assert.ok(E.advancedDeviceAction(S, 'vaEcmo', true).ok);
+  }
+  if (device.active && E.hasPulse(S) && S.afePulmonaryLoad < 0.2) {
+    assert.ok(E.advancedDeviceAction(S, 'vaEcmo', false).ok);
+  }
+  if (S.t < bloodProductsFrom) return;
+  if (S.afeBleedRate > 0.01 && S.fibrinogen < 2 && sinceOrder(S, 'fibrinogenConcentrate') >= 12 * minute) {
+    medicine(S, 'fibrinogenConcentrate');
+  }
+  if (S.afeBleedRate > 0.01 && E.testValue(S, 'coag')?.inr > 1.4 && sinceOrder(S, 'ffp') >= 25 * minute) {
+    medicine(S, 'ffp');
+  }
+  if (S.afeBleedRate > 0.01 && S.plt < 65 && sinceOrder(S, 'c_plt') >= 20 * minute) medicine(S, 'c_plt');
+  if (S.hb < 83 && sinceOrder(S, 'prbc') >= 20 * minute) medicine(S, 'prbc');
+}
+
 const paths = {
   atrialFibrillationRvr: arrhythmia, avnrt: arrhythmia, completeHeartBlock: arrhythmia, monomorphicVt: arrhythmia,
   nstemi: pci, inferiorRvMi: pci, aorticDissection: dissection, aorticDissectionB: dissection,
   warfarinBleed: bleeding, dabigatranBleed: bleeding, fibrinogenBleed: bleeding,
   digoxinTox: digoxin, mtxDelayed: methotrexate, thyroid: thyrotoxicosis, myxedema, tca: tricyclic,
+  [afeId]: afeCare,
 };
 
 function rescue(spec, stepSeconds = 5) {
@@ -207,21 +255,18 @@ function rescue(spec, stepSeconds = 5) {
   const care = paths[spec.cases[0]];
   assert.ok(care, `缺少 ${spec.cases[0]} 救治路径`);
   while (S.running && S.t < deadline) {
-    if (E.isArrest(S)) {
-      if (S.centralPulseCheck?.rhythm !== S.rhythm) E.examine(S, 'central_pulse');
-      if (!(S.cprUntil > S.t)) act(S, 'cpr');
-      if (['vf', 'pulseless_vt'].includes(S.rhythm) &&
-          (!Number.isFinite(E.defibChargeStart(S)) || E.defibChargeRemaining(S) === 0)) act(S, 'defib');
-    }
-    if (!E.accessState(S).available && !E.accessState(S).attempt) {
-      E.startAccess(S, S.map < 50 || S.glu < 3.3 ? 'io' : 'piv');
-    }
-    const pressure = E.bp(S);
-    companions(S);
-    if (E.hasPulse(S)) {
-      care(S, pressure);
-      breathing(S, pressure);
-      circulation(S, pressure);
+    if (care === afeCare) {
+      afeCare(S, { ecmo: S.afeSeverity > 1 });
+    } else {
+      if (E.isArrest(S)) rescueArrest(S);
+      ensureAccess(S);
+      const pressure = E.bp(S);
+      companions(S);
+      if (E.hasPulse(S)) {
+        care(S, pressure);
+        breathing(S, pressure);
+        circulation(S, pressure);
+      }
     }
     E.tick(S, stepSeconds);
     G.step(S, stepSeconds, E);
@@ -239,9 +284,9 @@ function sampleNaturalCases(lastSeed, sweep = false) {
     const spec = G.generate(n7, seed);
     const [primary, ...companions] = spec.cases;
     if (!primaryIds.includes(primary)) continue;
-    const { afTrigger, rhythm, vtFillingReserve, avnrtUnstable, standardRescueCare } = spec.init;
+    const { afTrigger, rhythm, vtFillingReserve, avnrtUnstable, standardRescueCare, afeSeverity } = spec.init;
     const key = sweep ? seed : JSON.stringify([
-      primary, companions.sort(), afTrigger, rhythm, vtFillingReserve, avnrtUnstable, standardRescueCare,
+      primary, companions.sort(), afTrigger, rhythm, vtFillingReserve, avnrtUnstable, standardRescueCare, afeSeverity,
     ]);
     if (!selected.has(key)) selected.set(key, spec);
   }
@@ -249,7 +294,6 @@ function sampleNaturalCases(lastSeed, sweep = false) {
 }
 
 function main() {
-  assert.equal(primaryIds.length, 16);
   assert.deepEqual(new Set(Object.keys(paths)), new Set(primaryIds));
   const [selector] = process.argv.slice(2);
   const naturalSample = selector == null || selector === '--sweep';
@@ -286,11 +330,14 @@ function main() {
   if (naturalSample) {
     assert.ok([...coverage.values()].some(counts => counts[1] > 0), '缺少自然生成的双病病例');
     assert.ok([...coverage.values()].some(counts => counts[2] > 0), '缺少自然生成的三病病例');
-    for (const id of primaryIds) assert.ok(coverage.get(id)?.[1] > 0, `缺少自然生成的混合病例 ${id}`);
+    for (const id of primaryIds) {
+      if (id === afeId) assert.ok(coverage.get(id)?.[0] > 0, `缺少自然生成的单病病例 ${id}`);
+      else assert.ok(coverage.get(id)?.[1] > 0, `缺少自然生成的混合病例 ${id}`);
+    }
   }
   console.log(`N7 正常出院 ${specs.length - failed}/${specs.length}，其中救治过程中出现 ${failedProcedures} 次操作失败`);
   process.exitCode = Number(failed > 0);
 }
 
 if (require.main === module) main();
-module.exports = { rescue, sampleNaturalCases };
+module.exports = { rescue, sampleNaturalCases, afeCare };

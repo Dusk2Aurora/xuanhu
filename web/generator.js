@@ -13,12 +13,14 @@
 (function (root) {
 'use strict';
 const clamp = (x,a,b)=>Math.min(b,Math.max(a,x));
-const VERSION = 12;
+const VERSION = 14;
 const HEATSTROKE_COURSE_VERSION = 8;
 const CASE_FREQUENCY_VERSION = 8;
 const SPECIALIST_CASES_VERSION = 9;
 const SPECIALIST_DIFFICULTY_VERSION = 10;
 const BILIARY_PANCREATITIS_VERSION = 12;
+const GASTRIC_INGESTION_VERSION = 13;
+const AMNIOTIC_FLUID_EMBOLISM_VERSION = 14;
 const EMERGENCY_CASES = root.EMERGENCY_CASES || (typeof module !== 'undefined' && module.exports ? require('./emergency-cases.js') : null);
 const CARDIAC_EMERGENCIES = root.CARDIAC_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./cardiac-emergencies.js') : null);
 const CORONARY_EMERGENCIES = root.CORONARY_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./coronary-emergencies.js') : null);
@@ -210,6 +212,34 @@ function heatstrokeDischargeReasons(S, issue = dischargeReason) {
 }
 
 /* ---------- 病理模块 ---------- */
+const amnioticFluidEmbolism = {
+  id: 'amnioticFluidEmbolism', tag: 'amnioticFluidEmbolism', name: '羊水栓塞',
+  since: AMNIOTIC_FLUID_EMBOLISM_VERSION, minDifficulty: 7, standalone: true,
+  sexReq: '女', ageRange: [20, 42],
+  init: {
+    vol: 4.6, hb: 124, plt: 235, fibrinogen: 3.1,
+    hr: 132, sv: 25, svr: 17, contractility: 0.9, rr: 32, pao2: 55, paco2: 31,
+    hco3: 20, lac: 3.8, gcs: 13,
+    delivered: true, deliveryAt: -15 * 60,
+    deliveryRecord: {
+      maternal: '经阴道分娩，胎盘已完整娩出。产房记录分娩时出血量一般。',
+      newborn: '已交接新生儿科观察，后续结局待随访',
+    },
+  },
+  chief: '突发气促约 5 分钟',
+  chiefMinutesBefore: 5,
+  history: [
+    [15, '产房记录', '足月经阴道分娩，胎盘完整娩出，当时出血量一般。'],
+    [5, '产房交接', '分娩后约 10 分钟突然气促、胸闷，随后反应变慢。'],
+    [0, '产房交接', '转入抢救区时仍可应答，手足发凉，口唇发绀。'],
+  ],
+  goal: ['脱离急性支持后维持氧合及灌注', '产后出血受控，凝血恢复并持续稳定'],
+  hint: '核对产房交接，结合床旁心脏超声、血气和凝血检查。同步支持氧合和循环，持续观察产垫及穿刺点，复查凝血趋势。',
+  personalize(init, rnd) {
+    init.afeSeverity = rnd() < 0.25 ? 1.35 : 1;
+  },
+};
+
 const MODULES = [
   {
     id:'highK', name:'高钾血症', tag:'highK', weight:3, comorbidities:['慢性肾病'],
@@ -1174,6 +1204,7 @@ const MODULES = [
   },
   ...EMERGENCY_CASES.modules,
   ...specialistCases,
+  amnioticFluidEmbolism,
 ];
 
 /* 主诉只记录促使患者来诊的症状。补充症状、暴露及诱因留给问诊。 */
@@ -1391,7 +1422,18 @@ const traumaScene = {
   tbi: '骑车摔倒，左颞部撞伤。',
 };
 
-function makeAdmission(modules, patient, additionalHistory, diabetesType) {
+function gastricIngestionsFor(cases, seed) {
+  const oralToxins = cases.filter(id => id === 'apap' || id === 'tca');
+  if (!oralToxins.length) return [];
+  const draw = mulberry32(seed ^ 0x62e78aad);
+  const recent = draw() < 1 / 3;
+  const minutesBefore = recent ? 20 + 10 * Math.floor(draw() * 3) : cases.includes('apap') ? 240 : 120;
+  return oralToxins.map(id => ({
+    id, route: '口服', minutesBefore, remaining: recent ? (id === 'apap' ? 0.25 : 0.20) : 0,
+  }));
+}
+
+function makeAdmission(modules, patient, additionalHistory, diabetesType, gastricIngestions) {
   const demographics = { sexReq: patient.sex, ageLo: patient.age, ageHi: patient.age };
   const ids = new Set(modules.map(m => m.id));
   const trauma = modules.filter(m => traumaIds.has(m.id));
@@ -1408,14 +1450,24 @@ function makeAdmission(modules, patient, additionalHistory, diabetesType) {
     history.push({ moduleId: trauma[0].id, minutesBefore, source: '现场人员转述', text });
   }
   for (const m of modules) {
-    for (const [minutesBefore, source, description, section] of m.history) {
+    const ingestion = gastricIngestions.find(entry => entry.id === m.id);
+    for (const [originalMinutes, originalSource, description, section] of m.history) {
+      let minutesBefore = originalMinutes;
+      let source = originalSource;
       let text = description;
       if (section === 'medications') {
+        if (ingestion) {
+          minutesBefore = ingestion.minutesBefore;
+          source = '现场人员转述';
+        }
         if (m.id === 'co' && ids.has('burn')) text = '在密闭火场中吸入烟气。';
         if (m.id === 'heatstroke' && ids.has('burn')) text = '火场中有高温暴露。';
         if (m.id === 'tca' && mixedIngestion) continue;
         if (m.id === 'apap' && mixedIngestion) text = '同时吞服对乙酰氨基酚和阿米替林各约 20 片。';
         if (m.id === 'dka' && ids.has('hypogly')) text = '本次注射胰岛素前曾有一段时间停用。';
+      }
+      if (ingestion && m.id === 'tca' && description === '服药约两小时后被发现反应迟钝。') {
+        text = '服药后被发现反应迟钝。';
       }
       if (m.id === 'dka' && minutesBefore === 4320 && ids.has('aki')) {
         text = '开始明显口渴。';
@@ -1576,21 +1628,30 @@ function generateCase(difficulty, seed, only, genVersion) {
   const nMods = diff <= 2 ? 1 : (diff === 3 ? 2 : 3);
   const severity = 0.75 + diff * 0.06;        // 保留（模块已自带严重度）
   const eligible = MODULES.filter(m => (m.since ?? 1) <= genVersion);
+  const afeEligible = genVersion >= AMNIOTIC_FLUID_EMBOLISM_VERSION;
   // 仅重抽命中降频病理的结果，原生成序列仍决定其他病例和患者资料。
   const redraw = genVersion >= CASE_FREQUENCY_VERSION ? mulberry32(actualSeed ^ 0x4955ec62) : null;
   // 专科接诊独立抽签，其余来诊继续使用原病理池与随机序列。
   const specialistDraw = mulberry32(actualSeed ^ 0x4ca2f019);
+  const specialistRoll = !only?.length && genVersion >= SPECIALIST_CASES_VERSION && intakeDifficulty >= maxDifficulty
+    ? specialistDraw() : 1;
   let primary;
   if (only?.length) {
     if (genVersion >= SPECIALIST_CASES_VERSION && intakeDifficulty < maxDifficulty &&
         eligible.some(m => only.includes(m.id) && minimumDifficulty(m, genVersion) === maxDifficulty)) {
       throw new RangeError(`该专科病例限难度 ${maxDifficulty} 及以上`);
     }
+    if (afeEligible && only.includes(amnioticFluidEmbolism.id) && only.length !== 1) {
+      throw new RangeError('该专科病例仅支持单病种接诊');
+    }
     primary = only.map(id => eligible.find(m => m.id === id)).filter(Boolean).slice(0, nMods);
-  } else if (genVersion >= SPECIALIST_CASES_VERSION && intakeDifficulty >= maxDifficulty && specialistDraw() < 0.10) {
+  } else if (specialistRoll < 0.10) {
     primary = pickWeighted(specialistDraw, specialistCases, 1, genVersion);
+  } else if (afeEligible && specialistRoll < 0.115) {
+    primary = [amnioticFluidEmbolism];
   } else {
-    const pool = eligible.filter(m => !specialistCases.includes(m) && intakeDifficulty >= (m.minDifficulty ?? 1));
+    const pool = eligible.filter(m => m !== amnioticFluidEmbolism && !specialistCases.includes(m)
+      && intakeDifficulty >= (m.minDifficulty ?? 1));
     primary = pickWeighted(rnd, pool, nMods, genVersion, redraw);
     // 仅替换新规禁止的组合，同种子下原本已符合难度的病例保持原样。
     if (primary.some(m => minimumDifficulty(m, genVersion) > intakeDifficulty)) {
@@ -1616,6 +1677,7 @@ function generateCase(difficulty, seed, only, genVersion) {
   if (fusion) primary = specialistAdmission(primary[0], requestedCompanions, actualSeed);
 
   if (!primary.length) throw new RangeError('缺少有效的病理模块');
+  const postpartumAdmission = primary[0] === amnioticFluidEmbolism;
   const demographics = demographicsFor(primary);
   if (!legacy && !primary.every(m => fitsDemographics(m, demographics))) {
     throw new RangeError('指定病理模块的性别或年龄要求冲突');
@@ -1695,7 +1757,7 @@ function generateCase(difficulty, seed, only, genVersion) {
 
   /* 难度=5 时加基础病 */
   const additionalHistory = [];
-  if (!only && diff >= 2 && (diff >= 3 || rnd() < 0.5)) {
+  if (!only && !postpartumAdmission && diff >= 2 && (diff >= 3 || rnd() < 0.5)) {
     const comorb = pick(rnd, ['ckd','copd','anemia'], 1)[0];
     if (comorb === 'ckd') {
       init.cr = clamp(init.cr * 1.5, 120, 700);
@@ -1722,7 +1784,7 @@ function generateCase(difficulty, seed, only, genVersion) {
   if (traitsApi) {
     const pool = genVersion < 4 ? traitsApi.TRAITS.slice()
       : traitsApi.forPatient(traitsApi.TRAITS, patient, comorbidities);
-    const nT = only ? 0 : diff <= 1 ? 0 : (diff === 2 ? (rnd() < 0.7 ? 1 : 0) : (diff === 3 ? (rnd() < 0.5 ? 1 : 2) : 2));
+    const nT = only || postpartumAdmission ? 0 : diff <= 1 ? 0 : (diff === 2 ? (rnd() < 0.7 ? 1 : 0) : (diff === 3 ? (rnd() < 0.5 ? 1 : 2) : 2));
     for (let i = 0; i < nT && pool.length; i++) {
       traits.push(pool.splice(Math.floor(rnd() * pool.length), 1)[0]);
     }
@@ -1752,10 +1814,12 @@ function generateCase(difficulty, seed, only, genVersion) {
   }
   if (combinedPvr) init.pvr = 1.8 + 9.5 * init.clot + 6.0 * init.tensionPTX;
   const names = primary.map(m => m.name).join(' + ');
-  const admission = makeAdmission(primary, patient, additionalHistory, diabetesType);
+  const gastricIngestions = genVersion >= GASTRIC_INGESTION_VERSION ? gastricIngestionsFor(cases, actualSeed) : [];
+  if (gastricIngestions.length) init.gastricIngestions = gastricIngestions;
+  const admission = makeAdmission(primary, patient, additionalHistory, diabetesType, gastricIngestions);
   // 交接记录和实际带入的留置针共用同一来源，既有会诊码仍按原版本生成。
   const transport = genVersion >= 7 && primary.find(m =>
-    ['fibrinogenBleed', 'fallTrauma', 'aorticDissection'].includes(m.id));
+    postpartumAdmission || ['fibrinogenBleed', 'fallTrauma', 'aorticDissection'].includes(m.id));
   const difficultForearm = genVersion >= 7 && cases.includes('burn');
   const prehospitalAccess = transport ? { type: 'piv', side: difficultForearm || (actualSeed & 1) ? 'left' : 'right' } : null;
   if (difficultForearm) {
@@ -1764,7 +1828,8 @@ function generateCase(difficulty, seed, only, genVersion) {
   }
   if (prehospitalAccess) {
     const side = prehospitalAccess.side === 'left' ? '左' : '右';
-    admission.history.push({ moduleId: transport.id, minutesBefore: 0, source: '院前交接',
+    const source = postpartumAdmission ? '产房交接' : '院前交接';
+    admission.history.push({ moduleId: transport.id, minutesBefore: 0, source,
       text: `到院交接时${side}前臂外周静脉留置针在位，通畅可用。` });
   }
   const complaint = admissionNarrative({ admission });

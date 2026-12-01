@@ -176,7 +176,7 @@ const ORGAN_META = {
     ['雌激素', (state.estrogen != null ? (state.estrogen * 100).toFixed(0) : '—'), '%'],
     ['绝经', (state.patient && state.patient.age >= 52) ? '是' : '否', ''],
     ['盆腔出血', bleedingStatus(state, 'ectopic'), ''],
-    ...(state.tags.includes('preeclampsia') ? [['产科进程', deliveryStatus(state), '']] : [])]},
+    ...(state.delivered || state.tags.includes('preeclampsia') ? [['产科进程', deliveryStatus(state), '']] : [])]},
   prostate: {n:'前列腺', f: (s, state) => [
     ['睾酮', (state.testosterone != null ? (state.testosterone * 100).toFixed(0) : '—'), '%'],
     ['尿潴留', state.tags.includes('bph') ? (state.urineDrained ? '已行导尿' : '排尿受阻') : '病例未记录', ''],
@@ -450,6 +450,8 @@ function renderStates() {
       ? `${sign.name}（GCS ${s.gcs}）` : sign.name,
   }));
   out.push(...bedsideSigns.map(sign => sign.label));
+  if (E.afeVisibleBleeding(S)) out.push('产垫出血增多');
+  if (S.visibleDIC) out.push('DIC');
   if (!ed) {
     if (s.k > 5.5) out.push('高血钾');
     if (s.k < 3.5) out.push('低血钾');
@@ -1445,7 +1447,7 @@ function reviewDelivery(patient) {
   const s = E.snapshot(patient);
   const ongoing = patient.delivered || patient.deliveryStartedAt != null;
   const rows = [
-    { sec: patient.delivered ? '产后观察 · 重度子痫前期' : '病例情况 · 孕 34 周，重度子痫前期' },
+    { sec: patient.delivered ? '产后观察 · 胎盘已娩出' : '病例情况 · 孕 34 周，重度子痫前期' },
     { sec: `母体当前 · 血压 ${s.sys}/${s.dia} mmHg，SpO₂ ${s.spo2 == null ? '无信号' : s.spo2 + '%'}，FiO₂ ${Math.round(s.fio2 * 100)}%` },
     ...(patient.delivered ? [
       { sec: '分娩记录 · ' + (patient.deliveryRecord ? escapeHtml(patient.deliveryRecord.maternal) : '旧病历仅记录了分娩完成') },
@@ -1808,6 +1810,56 @@ function openThrombectomy(patient) {
   $('#sheetTitle').dataset.canRequest = String(procedure.canRequest(patient));
 }
 
+function lavageOrderAssessment(patient) {
+  const assessment = E.lavageAssessment(patient);
+  if (!isEDIntake(patient) || assessment.charged || assessment.status === 'ended' ||
+      patient.intake?.known?.some(note => note.section === 'medications' && /^(?:同时)?(?:吞服|误服)/.test(note.text))) return assessment;
+  return { ok: false, status: 'history', reason: '请先核实是否吞服毒物及吞服时间。' };
+}
+
+function openLavage(patient) {
+  if (!isCurrentPatient(patient)) return;
+  const action = E.ACTIONS.lavage;
+  const assessment = lavageOrderAssessment(patient);
+  const rows = [
+    { sec: '洗胃仅在极少数潜在致命的近期口服中毒中评估。操作清除胃内部分残留，仍需继续监护并处理已吸收毒物。' },
+    { sec: escapeHtml(assessment.reason) },
+  ];
+  if (assessment.status === 'running') {
+    rows.push({ sec: '<span id="lavageRemaining" role="timer"></span>' });
+    rows.push({ n: '提前停止洗胃', tag: '保留已完成的处置', amt: '停止', run: () => {
+      if (!hasCurrentWard()) return;
+      const result = E.stopLavage(patient);
+      if (result.ok) {
+        saveGame();
+        toast(escapeHtml(result.reason));
+      }
+      openLavage(patient);
+      renderAll();
+    } });
+  } else {
+    if (Number.isFinite(assessment.previousStopAt)) rows.push({ sec: `上次停止于 ${caseTime(assessment.previousStopAt)}` });
+    if (assessment.ok) rows.push({ n: assessment.charged ? '继续洗胃' : '确认开始洗胃',
+      tag: '处置期间可提前停止', amt: assessment.charged ? '继续' : money(action.cost),
+      run: () => { if (hasCurrentWard()) performAction('lavage', action); } });
+  }
+  rows.push({ n: '返回血液净化与中毒', tag: '', amt: '返回', run: () => openActionSheet(patient, 'blood') });
+  openSheet(action.name, patient.patient.name, rows, patient);
+  Object.assign($('#sheetTitle').dataset, { view: 'lavage', status: assessment.status });
+  refreshLavage(patient, assessment);
+}
+
+function refreshLavage(patient, assessment = lavageOrderAssessment(patient)) {
+  if ($('#sheetTitle').dataset.status !== assessment.status) {
+    openLavage(patient);
+    return;
+  }
+  if (assessment.status !== 'running') return;
+  const text = `剩余 ${caseTime(Math.ceil(assessment.remainingSeconds))} · 预计 ${caseTime(assessment.completesAt)} 完成`;
+  const timer = $('#lavageRemaining');
+  if (timer.textContent !== text) timer.textContent = text;
+}
+
 const ACTION_GROUPS = [
   ['resuscitation', '复苏与心律', ['cpr', 'defib', 'cardioversion', 'pace', 'valsalva', 'pericardio', 'pericardialDrain']],
   ['respiratory', '气道与呼吸', ['intubate', 'oxygen', 'oxygen_off', 'extubate', 'needle', 'chestTube']],
@@ -1826,6 +1878,7 @@ function actionPanelState(patient) {
     bypass: String(E.aorticBypassIndicated(patient)),
     accessAttempt: String(E.accessState(patient).attempt?.id ?? ''),
     ercpStatus: E.ACTIONS.ercp.visible(patient) ? E.ercpAssessment(patient).status : '',
+    lavageStatus: lavageOrderAssessment(patient).status,
   };
 }
 
@@ -1840,7 +1893,7 @@ function openActionSheet(patient, groupToOpen) {
 
 function actionRows(patient) {
   const ed = isEDIntake(patient);
-  const canRequestObstetrics = ed ? patient.patient.sex === '女' : patient.tags.includes('preeclampsia');
+  const canRequestObstetrics = ed ? patient.patient.sex === '女' : patient.delivered || patient.tags.includes('preeclampsia');
   const actions = new Map(Object.entries(E.ACTIONS)
     .filter(([id]) => id !== 'delivery' || canRequestObstetrics)
     .filter(([, action]) => !action.visible || action.visible(patient))
@@ -1945,6 +1998,11 @@ function actionRow(patient, id, a) {
     const { status, reason } = E.ercpAssessment(patient);
     return { n: a.name, tag: reason, amt: status === 'completed' ? '已完成' : money(a.cost), run: () => performAction(id, a) };
   }
+  if (id === 'lavage') {
+    const { status, reason } = lavageOrderAssessment(patient);
+    const label = status === 'running' ? '进行中' : status === 'completed' ? '已完成' : '查看';
+    return { n: a.name, tag: escapeHtml(reason), amt: label, run: () => openLavage(patient) };
+  }
   if (id === 'dialysis' && patient.dialysisUntil > patient.t) return {
     n: a.name, tag: '进行中 · 预计 ' + caseTime(patient.dialysisUntil) + ' 结束', amt: '提前终止',
     run: () => confirmStopDialysis(patient),
@@ -2002,18 +2060,19 @@ function performAction(id, a) {
   a.apply(patient);
   const result = patient.log.length > last ? patient.log.at(-1) : null;
   if (!result) { toast('当前处置状态没有变化'); return; }
-  if (a.cost && result[2] === 'good' && patient.cost === costBefore) patient.cost += a.cost;
+  if (id !== 'lavage' && a.cost && result[2] === 'good' && patient.cost === costBefore) patient.cost += a.cost;
   checkBudget();
   if (window.SOUND) SOUND.click();
   if (isCurrentPatient(patient)) {
     if (id === 'aortic_replacement' || id === 'tevar') openAorticOrder(patient, id);
     else if (id === 'defib' && result[2] === 'info') refreshDefibCharge(patient);
+    else if (id === 'lavage') openLavage(patient);
     else openActionSheet(patient);
   }
   const judged = judge(result[2] === 'good' && !result[6] ? assessment : null, result, patient);
   if (ed) {
     const visibleResult = ['defib', 'cpr', 'oxygen', 'oxygen_off', 'intubate', 'extubate', 'pace', 'catheter', 'craniotomy', 'dialysis', 'ercp',
-      'valsalva', 'cardioversion'].includes(id) || (id === 'pci' && hasCoronaryEcgEvidence(patient));
+      'valsalva', 'cardioversion', 'lavage'].includes(id) || (id === 'pci' && hasCoronaryEcgEvidence(patient));
     const documented = result[4] && E.getReport(patient, result[4])?.kind === 'procedure';
     const message = visibleResult || documented || result[2] === 'good' ? result[1] : `${a.name} · 处置回执请结合床旁情况复评`;
     result[5] = message; // 保留首诊当时实际展示的处置回执。
@@ -2172,7 +2231,7 @@ function dischargeMenuRows(patient, assessment) {
         rows.push(['循环指标', '<span id="assessmentTone"></span> <button type="button" class="pill" id="inspectTone">查看心脏面板</button>' +
           '<div id="assessmentToneReview" hidden><span></span> <button type="button" class="pill">查看循环查体记录</button></div>']);
       }
-      if (patient.tags.includes('preeclampsia')) rows.push(['产科进程', deliveryStatus(patient)]);
+      if (patient.delivered || patient.tags.includes('preeclampsia')) rows.push(['产科进程', deliveryStatus(patient)]);
       openDetail(assessLabel, patient.patient.name, rows, current.reasons.join('\n'));
       $('#detail').dataset.view = 'discharge';
       refreshDischargeAssessment(patient, current);
@@ -3017,11 +3076,14 @@ function renderBudget() {
   } catch (e) {}
 }
 
+function renderBedClock() {
+  $('#clock').textContent = S ? E.fmt(S.t) : '—';
+}
 function renderHUD() {
   renderBedsideInfusions(S);
   renderBudget();
   renderBedBar();
-  $('#clock').textContent = E.fmt(S.t);
+  renderBedClock();
   renderVitals();
   renderBedEmergency();
   renderStates();
@@ -3040,6 +3102,7 @@ function renderHUD() {
     if (panel.view === 'stop-dialysis' && !(S.dialysisUntil > S.t)) openActionSheet(S, 'blood');
     if (panel.view === 'tpe') refreshTpeOrder(S);
     if (panel.view === 'defib') refreshDefibCharge(S);
+    if (panel.view === 'lavage') refreshLavage(S);
     if (panel.view === 'operations' && Object.entries(actionPanelState(S)).some(([key, value]) => panel[key] !== value)) {
       openActionSheet(S);
     }
@@ -3130,13 +3193,15 @@ function edAttentionReason(st) {
   if (s.hr > 130 || s.hr < 45) return '心率异常';
   if (s.rr < 10 || s.rr > 30) return '呼吸频率异常';
   if (E.convulsionSigns(st)) return '可见抽搐';
+  if (st.visibleDIC) return '多处弥漫性渗血';
+  if (E.afeVisibleBleeding(st)) return '产垫出血增多';
   return '';
 }
 
 function edReviewReadings(patient) {
   const { hr, rr, sys, spo2, rhythm } = E.snapshot(patient);
   return { hr, rr, sys, spo2, rhythm, ectopy: LIFE_ECG.hasVentricularEctopy(patient), convulsions: E.convulsionSigns(patient),
-    externalBleeding: patient.bleedingSites?.trauma > 0 };
+    visibleDIC: !!patient.visibleDIC, padBleeding: E.afeVisibleBleeding(patient), externalBleeding: patient.bleedingSites?.trauma > 0 };
 }
 
 function edReviewChange(patient, start) {
@@ -3144,6 +3209,8 @@ function edReviewChange(patient, start) {
   if (current.rhythm !== start.rhythm) return '监护心律变化，请复评';
   if (current.ectopy !== !!start.ectopy) return current.ectopy ? '监护出现室性早搏' : '监护未再见室性早搏';
   if (current.convulsions !== start.convulsions) return current.convulsions ?? '未再见抽搐';
+  if (current.visibleDIC !== !!start.visibleDIC) return current.visibleDIC ? '多处弥漫性渗血' : '弥漫性渗血缓解';
+  if (current.padBleeding !== !!start.padBleeding) return current.padBleeding ? '产垫出血增多' : '产垫新鲜血迹减少';
   if (current.externalBleeding !== start.externalBleeding) return current.externalBleeding ? '可见活动性外出血' : '未再见活动性外出血';
   for (const [field, label, unit, delta] of [
     ['hr', '心率', '次/分', 15], ['rr', '呼吸频率', '次/分', 5],
@@ -4004,22 +4071,25 @@ function isAllNormal(S) {
 
 function ensurePresentation(S) {
   if (!S?.cas || S.cas.exploration || !isAllNormal(S)) return S;
-  /* 病例和体质定义含回调。保留定义，只在副本上推进病人状态。 */
-  try {
-    const { cas, traits, ...state } = S;
-    const preview = { ...structuredClone(state), cas };
-    if (traits) preview.traits = [...traits];
-    for (let minute = 0; minute < 45 && preview.running && !preview.death && isAllNormal(preview); minute++) {
-      E.tick(preview, 60);
-      window.CASEGEN?.step(preview, 60, E);
+  // 带有口服暴露时间的病例以定义的到院时刻接诊。
+  if (!S.gastricIngestions?.length) {
+    /* 病例和体质定义含回调。保留定义，只在副本上推进病人状态。 */
+    try {
+      const { cas, traits, ...state } = S;
+      const preview = { ...structuredClone(state), cas };
+      if (traits) preview.traits = [...traits];
+      for (let minute = 0; minute < 45 && preview.running && !preview.death && isAllNormal(preview); minute++) {
+        E.tick(preview, 60);
+        window.CASEGEN?.step(preview, 60, E);
+      }
+      if (preview.running && !preview.death) {
+        if (preview.tl) preview.tl.length = 0;
+        preview.log = [];
+        S = preview;
+      }
+    } catch (e) {
+      console.warn('[presentation] 病程预热失败，使用原接诊状态', e);
     }
-    if (preview.running && !preview.death) {
-      if (preview.tl) preview.tl.length = 0;
-      preview.log = [];
-      S = preview;
-    }
-  } catch (e) {
-    console.warn('[presentation] 病程预热失败，使用原接诊状态', e);
   }
   /* 开局是否已是重症：决定要不要弹"转入重症"（开局即重症不弹） */
   try { S._wasSevere = (isEDIntake(S) ? edAttentionReason(S) : isSevere(S)) ? 1 : 0; } catch (e) { S._wasSevere = 0; }
@@ -4207,7 +4277,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.61.6';
+const APP_VERSION = '1.61.7';
 /* 官方入口：GitHub Pages 放网页版（每次 push 自动部署），
    Releases 放安装包（CI 构建，固定地址永远最新）。 */
 const OFFICIAL_SITE = 'https://shuangyewu-9264.github.io/xuanhu';
@@ -5298,6 +5368,7 @@ function isSevere(S) {
 function severeCondition(st, pressure, includeVentilation = true) {
   if (E.isArrest(st)) return LIFE_ECG.rhythmLabel(st);
   if (consciousnessStatus(st.gcs) === 'crit') return '意识障碍';
+  if (st.visibleDIC) return '多处弥漫性渗血';
   if ((pressure.map ?? 90) < 65) return '平均动脉压过低';
   if (st.spo2 < 90) return '血氧过低';
   if (st.hr > 130 || st.hr < 45) return '心率异常';
@@ -5327,19 +5398,20 @@ function renderAll() {
     for (const id of ['#vitals', '#states', '#anat', '#opTitle', '#opan']) $(id).replaceChildren();
     delete $('#states').dataset.labels;
     $('#mentorCard').style.display = 'none';
-    $('#clock').textContent = '—';
+    renderBedClock();
     return;
   }
   renderVitals();
   renderStates();
   renderOrganPanel();
-  $('#clock').textContent = E.fmt(S.t);
+  renderBedClock();
 }
 
 
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.61.7', notes: ['N7 新增独立专科病例羊水栓塞，产后急性心肺衰竭可伴凝血消耗和弥漫性出血。', '完善 DIC 的进展与恢复，肉眼可见弥漫性渗血时在临床状态显示 DIC。', '洗胃按实际口服时间减少胃内残留，可中止续作，并与气道保护判定联动。'] },
   { v: '1.61.6', notes: ['新生成的 N7 胰腺炎病例新增肝胆超声和 ERCP 取石。仅胆总管结石需要取石后出院。'] },
   { v: '1.61.5', notes: ['适当简化了左心衰。'] },
   { v: '1.61.4', notes: ['肺水肿的利尿反应随实际排尿变化，修复久压肺快速复张后的水肿病程。', '统一肺淤血的听诊、影像和出院目标，修正起始氧合、左心衰误报及合并肺栓塞漏诊。'] },

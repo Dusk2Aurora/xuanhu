@@ -678,19 +678,8 @@ const ACTIONS = {
 
   lavage: {
     name: '洗胃', cost: 120,
-    desc: '口服中毒 1 小时内最有效；已吸收或腐蚀性物质中毒无益，且有误吸风险。',
-    apply: (S) => {
-      if (S.t > 3600) {
-        deductActionScore(S, 2, '洗胃 → 已超过 1 小时，毒物多已吸收，收益有限');
-        return;
-      }
-      let cleared = 0;
-      if (S.tca > 0) { S.tca = Math.max(0, S.tca - 0.25); cleared++; }
-      if (S.tox && S.tox.benzo > 0) { S.tox.benzo = Math.max(0, S.tox.benzo - 2); cleared++; }
-      if (S.tox && S.tox.apap > 0) { S.tox.apap = Math.max(0, S.tox.apap - 500); cleared++; }
-      if (cleared) S.log.push(['操作', '洗胃 → 清除部分未吸收毒物', 'good']);
-      else S.log.push(['操作', '洗胃 → 当前无口服毒物', 'warn']);
-    },
+    desc: '仅用于少数近期严重口服中毒。先评估摄入时间、禁忌和气道保护，短程清除部分未吸收的胃内毒物。',
+    apply: startLavage,
   },
   hemoperfusion: {
     name: '血液灌流', cost: 900,
@@ -732,10 +721,11 @@ const ACTIONS = {
 
   intubate: {
     name: '气管插管 + 机械通气', cost: 380,
-    desc: '意识≤8 分或呼吸衰竭时接管气道，随后可调节机控频率、吸气流量和吸入氧浓度。',
+    desc: '意识≤8 分、呼吸衰竭，或符合洗胃指征且需保护气道时插管。随后可调节机控频率、吸气流量和吸入氧浓度。',
     apply: (S) => {
       if (S.vent) { S.log.push(['操作', '已在机械通气中', 'warn']); return; }
-      if (allowsRiskyActions(S) || S.gcs <= 8 || S.rr < 8 || S.spo2 < 88 || (S.airwayResistance || 0) > 0.55) {
+      if (allowsRiskyActions(S) || S.gcs <= 8 || S.rr < 8 || S.spo2 < 88 || (S.airwayResistance || 0) > 0.55 ||
+          (hasPulse(S) && lavageAssessment(S).status === 'airway')) {
         recordProcedureStimulus(S, '插管');
         S.vent = 1;
         const fio2 = S.ventFio2 ?? Math.max(S.fio2, VENT_DEFAULT_FIO2);
@@ -768,6 +758,7 @@ const ACTIONS = {
       S.hadOxygenSupport = true;
       S.roomAirStableSince = null;
       const support = S.oxygenFlow ? `继续以 ${S.oxygenFlow} L/min 吸氧并观察` : '改室内空气观察';
+      monitorLavage(S);
       S.log.push(['操作', `撤除机械通气，${support}`, 'good']);
     },
   },
@@ -1079,6 +1070,7 @@ function restorePatient(S, saved = S) {
   S.drugSeizure = clamp(drugSeizure, 0, S.seizure || 0);
   // 旧档的累计预警暴露没有当前器官损伤信息，从恢复后的生理状态开始推进。
   S.metabolicInjury = restoreMetabolicInjury(saved.metabolicInjury);
+  restoreGastricIngestions(S, saved);
   restoreCoagulation(S, saved);
   restoreKetoneBurden(S);
   restoreDiagnosticReports(S);
@@ -1175,6 +1167,8 @@ function create(caseId, identity = IDENTITY) {
   S.metabolicInjury = restoreMetabolicInjury();
   S.env = Object.assign(makeEnv(), C.init && C.init.env || {});
   S.tox = Object.assign({ benzo: 0, op: 0, apap: 0 }, C.init && C.init.tox || {});
+  S.gastricIngestions = [];
+  S.lavage = null;
 
   syncPatientFields(S);
   S.caseId = C.id;
@@ -1185,6 +1179,7 @@ function create(caseId, identity = IDENTITY) {
   if (C.init?.companionHypoglycemia) S.glu = C.init.glu;
   S.tags = C.tags || ({ hyperkalemia: ['highK'], dka: ['dka'], bleed: ['bleed'],
                         sepsis: ['sepsis'], opioid: ['opioid'] }[C.id] || []);
+  if (hasAmnioticFluidEmbolism(S)) advanceAfePulmonaryLoad(S);
   /* 红细胞质量由初始 Hb 反推：之后 hb = rbcMass / vol（失血先丢全血、补液才稀释） */
   S.rbcMass = Math.max(20, S.hb * S.vol);
   /* 钠总量由初始 Na 反推 */
@@ -1230,6 +1225,8 @@ function create(caseId, identity = IDENTITY) {
     if (S.severeHypotensionSince != null) S.severeHypotensionSince = S.t;
     if (S.severeHypoxemiaSince != null) S.severeHypoxemiaSince = S.t;
   })();
+  // The settling tick must not consume the residual amount declared at admission.
+  S.gastricIngestions = normalizeGastricIngestions(C.init?.gastricIngestions, S.t, true);
 
   if (S.tags.includes('aki')) {
     S.akiObservation = null;
@@ -1406,7 +1403,8 @@ function effectiveDeadSpace(S) {
   const clot = S.tags?.includes('pe') ? S.clot ?? 0 : 0;
   const edema = Math.max(0, (S.lungWater ?? 0.12) - 0.25);
   return clamp(Math.max(baseline, BASE_DEAD_SPACE + 0.40 * obstruction,
-    BASE_DEAD_SPACE + 0.35 * clot, BASE_DEAD_SPACE + 0.18 * edema), BASE_DEAD_SPACE, 0.80);
+    BASE_DEAD_SPACE + 0.35 * clot, BASE_DEAD_SPACE + 0.18 * edema,
+    BASE_DEAD_SPACE + 0.25 * (S.afePulmonaryLoad || 0)), BASE_DEAD_SPACE, 0.80);
 }
 
 function endCapillaryOxygenPressure(S, fio2, co2, vdvt = effectiveDeadSpace(S)) {
@@ -1650,6 +1648,157 @@ function acetaminophenExposure(S) {
 }
 
 const BENZODIAZEPINES = new Set(['diazepam', 'lorazepam', 'midazolam', 'clonazepam']);
+
+const LAVAGE_WINDOW_SECONDS = 60 * 60;
+const LAVAGE_DURATION_SECONDS = 5 * 60;
+// At most 60% of any gastric reservoir can be rinsed during the shared course.
+const LAVAGE_REMOVAL_RATE = -Math.log(0.4) / LAVAGE_DURATION_SECONDS;
+const GASTRIC_RESIDUE_THRESHOLD = 0.005;
+
+// Simulated gastric absorption rates and the systemic compartment each poison feeds.
+const GASTRIC_TOXINS = {
+  apap: { halfLife: 25 * 60, absorb: (S, amount) => { S.apapLoad = (S.apapLoad || 0) + amount; } },
+  tca: { halfLife: 35 * 60, absorb: (S, amount) => applyDelta(S, 'tca', amount) },
+  benzo: { halfLife: 25 * 60, absorb: (S, amount) => { S.tox.benzo += 12 * amount; } },
+  op: { halfLife: 15 * 60, absorb: (S, amount) => { S.tox.op += 5 * amount; } },
+};
+
+function normalizeGastricIngestions(entries, now, admission = false) {
+  if (!Array.isArray(entries)) return [];
+  const ingestions = [];
+  for (const entry of entries) {
+    if (entry?.route !== '口服') continue;
+    const contraindicated = entry.contraindicated === true || ['corrosive', 'hydrocarbon'].includes(entry.id);
+    if (!contraindicated && !Object.hasOwn(GASTRIC_TOXINS, entry.id)) continue;
+    const secondsBefore = Number.isFinite(entry.minutesBefore) ? entry.minutesBefore * 60 : NaN;
+    const declaredTime = admission ? now - secondsBefore : entry.ingestedAt;
+    const hasTiming = Number.isFinite(declaredTime) && declaredTime <= now;
+    if (!hasTiming && !contraindicated) continue;
+    const ingestedAt = hasTiming ? declaredTime : null;
+    const remaining = hasTiming && Number.isFinite(entry.remaining) ? Math.max(0, entry.remaining) : 0;
+    const removed = !admission && Number.isFinite(entry.removed) ? Math.max(0, entry.removed) : 0;
+    ingestions.push({ id: entry.id, route: entry.route, ingestedAt, remaining, removed, contraindicated });
+  }
+  return ingestions;
+}
+
+function restoreGastricIngestions(S, saved) {
+  // Older ward saves have no gastric compartment. Their current toxic burden is already in systemic state.
+  S.gastricIngestions = normalizeGastricIngestions(saved.gastricIngestions, S.t);
+  const savedCourse = saved.lavage;
+  S.lavage = null;
+  if (!savedCourse || !S.gastricIngestions.length) return;
+  const time = value => Number.isFinite(value) && value >= 0 && value <= S.t ? value : null;
+  const finishedAt = time(savedCourse.finishedAt);
+  const startedAt = finishedAt === null && S.running && !S.death && !S.discharged && !S.dischargeOutcome
+    ? time(savedCourse.startedAt) : null;
+  S.lavage = {
+    startedAt, finishedAt, previousStopAt: time(savedCourse.previousStopAt),
+    elapsedSeconds: Number.isFinite(savedCourse.elapsedSeconds) ? clamp(savedCourse.elapsedSeconds, 0, LAVAGE_DURATION_SECONDS) : 0,
+    charged: savedCourse.charged === true,
+  };
+}
+
+function lavageAssessment(S, now = S.t) {
+  const course = S.lavage;
+  const elapsedSeconds = course?.elapsedSeconds ?? 0;
+  const previousStopAt = course?.previousStopAt ?? null;
+  const charged = course?.charged === true;
+  const result = (status, reason) => ({ ok: status === 'ready', status, reason, elapsedSeconds, previousStopAt, charged });
+  if (!S.running || S.death || S.discharged || S.dischargeOutcome) return result('ended', '当前病例已结束');
+  if (course?.finishedAt != null || elapsedSeconds >= LAVAGE_DURATION_SECONDS) {
+    return result('completed', '本次去污已完成，继续复评中毒病情');
+  }
+  const ingestions = S.gastricIngestions || [];
+  if (ingestions.some(entry => entry.contraindicated)) return result('contraindicated', '摄入物存在洗胃禁忌');
+  if (!ingestions.length) return result('no-ingestion', '没有明确适合洗胃的口服中毒暴露');
+  const recent = ingestions.filter(entry => now >= entry.ingestedAt && now < entry.ingestedAt + LAVAGE_WINDOW_SECONDS);
+  if (!recent.length) return result('expired', '距口服摄入已超过本病例的洗胃时间窗');
+  const targets = recent.filter(entry => entry.remaining >= GASTRIC_RESIDUE_THRESHOLD);
+  if (!targets.length) return result('no-ingestion', '当前胃内无可有效清除的毒物残留');
+  if (!hasPulse(S) || (!S.vent && (S.gcs < 13 || S.rr < 10 || S.seizure > 0.2))) {
+    return result('airway', '气道保护不足或循环未恢复，先处理误吸及复苏风险');
+  }
+  if (course?.startedAt != null) {
+    const expiresAt = Math.max(...targets.map(entry => entry.ingestedAt + LAVAGE_WINDOW_SECONDS));
+    const remainingSeconds = Math.min(LAVAGE_DURATION_SECONDS - elapsedSeconds, expiresAt - now);
+    return { ...result('running', '正在清除未吸收的胃内毒物'), startedAt: course.startedAt,
+      remainingSeconds, completesAt: now + remainingSeconds };
+  }
+  return result('ready', previousStopAt === null ? '有近期严重口服暴露和胃内残留，可短程去污' : '仍有胃内残留，可继续原去污疗程');
+}
+
+function startLavage(S) {
+  const assessment = lavageAssessment(S);
+  if (!assessment.ok) {
+    S.log.push(['操作', `洗胃暂缓：${assessment.reason}`, assessment.status === 'completed' ? 'info' : 'warn', S.t]);
+    return assessment;
+  }
+  const course = S.lavage ??= { startedAt: null, finishedAt: null, previousStopAt: null, elapsedSeconds: 0, charged: false };
+  const message = course.charged ? '继续洗胃，按原疗程清除胃内残留' : '开始短程洗胃，清除部分未吸收胃内毒物';
+  if (!course.charged) chargeProcedure(S, ACTIONS.lavage.cost, false);
+  course.charged = true;
+  course.startedAt = S.t;
+  S.log.push(['操作', message, 'good', S.t]);
+  return { ...lavageAssessment(S), ok: true };
+}
+
+function finishLavage(S, at, reason) {
+  S.lavage.startedAt = null;
+  if (reason) S.lavage.previousStopAt = at;
+  else S.lavage.finishedAt = at;
+  const message = reason ? `洗胃已停止：${reason}` : '洗胃短程操作完成，继续复评中毒病情';
+  S.log.push([fmt(at), message, reason ? 'info' : 'good', at, null, true]);
+  return message;
+}
+
+function stopLavage(S) {
+  if (S.lavage?.startedAt == null) return { ...lavageAssessment(S), ok: false };
+  const reason = finishLavage(S, S.t, '保留已完成的去污进度');
+  return { ...lavageAssessment(S), ok: true, status: 'stopped', reason };
+}
+
+function advanceGastricIngestions(S, startTime, seconds) {
+  const ingestions = S.gastricIngestions;
+  if (!ingestions?.length) return;
+  const course = S.lavage;
+  const assessment = course?.startedAt == null ? null : lavageAssessment(S, startTime);
+  const rinseSeconds = assessment?.status === 'running' ? Math.min(seconds, assessment.remainingSeconds) : 0;
+  for (const entry of ingestions) {
+    if (!(entry.remaining > 0) || !Object.hasOwn(GASTRIC_TOXINS, entry.id)) continue;
+    const { halfLife, absorb } = GASTRIC_TOXINS[entry.id];
+    const absorptionRate = Math.LN2 / halfLife;
+    const treated = entry.remaining >= GASTRIC_RESIDUE_THRESHOLD
+      ? clamp(entry.ingestedAt + LAVAGE_WINDOW_SECONDS - startTime, 0, rinseSeconds) : 0;
+    const concurrentLoss = entry.remaining * -Math.expm1(-(absorptionRate + LAVAGE_REMOVAL_RATE) * treated);
+    const removed = concurrentLoss * LAVAGE_REMOVAL_RATE / (absorptionRate + LAVAGE_REMOVAL_RATE);
+    const afterRinse = entry.remaining - concurrentLoss;
+    const retained = afterRinse * Math.exp(-absorptionRate * (seconds - treated));
+    const absorbed = entry.remaining - retained - removed;
+    entry.remaining = retained;
+    entry.removed += removed;
+    if (absorbed > 0) absorb(S, absorbed);
+  }
+  if (!assessment) return;
+  if (assessment.status !== 'running') {
+    finishLavage(S, startTime, assessment.reason);
+    return;
+  }
+  course.elapsedSeconds = Math.min(LAVAGE_DURATION_SECONDS, course.elapsedSeconds + rinseSeconds);
+  const endTime = startTime + rinseSeconds;
+  if (course.elapsedSeconds >= LAVAGE_DURATION_SECONDS - 1e-7) {
+    course.elapsedSeconds = LAVAGE_DURATION_SECONDS;
+    finishLavage(S, endTime);
+  } else if (endTime >= assessment.completesAt - 1e-7) {
+    finishLavage(S, endTime, '已到摄入后的去污时间窗上限');
+  }
+}
+
+function monitorLavage(S) {
+  if (S.lavage?.startedAt == null) return;
+  const assessment = lavageAssessment(S);
+  if (assessment.status !== 'running') finishLavage(S, S.t, assessment.reason);
+}
 
 // Normalized single-dose activity in the game's PK model; different drugs' mg are not additive.
 function bolusActivity(p, now) {
@@ -1986,6 +2135,122 @@ function recordProcedureStimulus(S, procedure) {
   }
 }
 
+const AFE_VISIBLE_BLEED_RATE = 0.008; // L/min
+const AFE_STABLE_SECONDS = 10 * 60;
+
+function hasAmnioticFluidEmbolism(S) {
+  return S.tags?.includes('amnioticFluidEmbolism');
+}
+
+function advanceAfePulmonaryLoad(S) {
+  const severity = S.afeSeverity ?? 1;
+  const minutes = S.t / 60;
+  // Early pulmonary vasoconstriction drives RV afterload and ventilation/perfusion mismatch.
+  const load = severity * (minutes <= 5 ? 0.87 + 0.026 * minutes : Math.exp(-(minutes - 5) / (16 * severity)));
+  S.afePulmonaryLoad = load;
+  S.pvr = 1.8 + 9.2 * load;
+  S.shuntSrc.afe = 0.20 * load;
+}
+
+function afeConsumptionDrive(S) {
+  const severity = S.afeSeverity ?? 1;
+  const minutes = S.t / 60;
+  const onset = -Math.expm1(-Math.max(0, minutes - 1) / 3.5);
+  const recovery = Math.exp(-Math.max(0, minutes - 20 * severity) / (18 * severity));
+  return clamp(0.97 * severity * onset * recovery, 0, 1);
+}
+
+function afeVisibleBleeding(S) {
+  return S.afeBleedRate >= AFE_VISIBLE_BLEED_RATE;
+}
+
+function advanceAfeBleeding(S, dtMin, clotting) {
+  const placentaSite = Math.exp(-S.t / (55 * 60));
+  const fibrinogenDeficit = clamp((2.2 - (S.fibrinogen ?? 2.6)) / 1.3, 0, 1);
+  const plateletDeficit = clamp((110 - S.plt) / 85, 0, 1);
+  const factorDeficit = clamp((0.85 - clotting) / 0.55, 0, 1);
+  const impairment = 0.58 * fibrinogenDeficit + 0.18 * plateletDeficit + 0.24 * factorDeficit;
+  const rate = 0.170 * (S.afeSeverity ?? 1) * placentaSite * impairment ** 1.5;
+  const wasVisible = afeVisibleBleeding(S);
+  S.afeBleedRate = rate < 0.0005 ? 0 : rate;
+  if (afeVisibleBleeding(S) !== wasVisible) {
+    const message = wasVisible ? '产垫新鲜血迹明显减少' : '产垫新鲜血迹持续增多';
+    S.log.push([fmt(S.t), message, wasVisible ? 'info' : 'warn', S.t]);
+  }
+  const lost = S.afeBleedRate * dtMin;
+  S.afeBloodLoss = (S.afeBloodLoss || 0) + lost;
+  return lost;
+}
+
+function dicFactorDeficit(S) {
+  const threshold = hasAmnioticFluidEmbolism(S) ? 0.15 : 0.30;
+  return 0.7 * Math.max(0, (S.dicBurden || 0) - threshold);
+}
+
+const AFE_TRANSFUSIONS = new Set(['prbc', 'c_rbc', 'c_plt', 'ffp', 'c_plasma', 'cryoprecipitate', 'fibrinogenConcentrate']);
+
+function afeHemostasisStable(S) {
+  return !S.afeBleedRate && !S.visibleDIC && S.fibrinogen >= 2 && S.plt >= 100 &&
+    dicFactorDeficit(S) <= 0.15 && S.hb >= 80;
+}
+
+function afeObservationReady(S) {
+  const support = activeCirculationSupport(S);
+  const transfusion = S.pk?.some(p => AFE_TRANSFUSIONS.has(p.id) && infusionProgress(S, p)?.running);
+  return afeHemostasisStable(S) && S.afePulmonaryLoad < 0.2 && circulationStable(S, bp(S)) &&
+    S.sao2 >= 0.94 && !S.vent && !S.oxygenFlow && !ADVANCED.hasEcmo(S) && !hasMechanicalCirculatorySupport(S) &&
+    !support.running.length && !support.timed.length && !transfusion;
+}
+
+function trackAfeObservation(S) {
+  S.afeStableSince = afeObservationReady(S) ? S.afeStableSince ?? S.t : null;
+}
+
+// Keep consumptive coagulopathy separate from anticoagulant activity and underlying liver disease.
+function advanceDic(S, dtMin) {
+  const shock = clamp((58 - S.map) / 23, 0, 1);
+  const infection = clamp(((S.infection || 0) - 0.65) / 0.3, 0, 1);
+  const heat = clamp((S.temp - 40.2) / 1.4, 0, 1);
+  const inflammation = S.tags?.includes('pancreatitis') ? clamp(((S.lac || 0) - 4) / 6, 0, 1) : 0;
+  const systemicInfection = S.tags?.includes('sepsis') ? 0.72 : 0.4;
+  const afe = hasAmnioticFluidEmbolism(S);
+  const obstetricDrive = afe ? afeConsumptionDrive(S) : 0;
+  const drive = Math.max(shock, infection * (systemicInfection + (1 - systemicInfection) * shock), heat, inflammation, obstetricDrive);
+  const previous = S.dicBurden || 0;
+  if (!previous && !drive) return;
+  const timescale = drive > previous ? (obstetricDrive >= drive && afe ? 3.5 : 14) : 35;
+  const next = previous + (drive - previous) * -Math.expm1(-dtMin / timescale);
+  S.dicBurden = next < 0.0001 && !drive ? 0 : next;
+  const depletion = Math.max(0, S.dicBurden - 0.15);
+  const change = depletion - Math.max(0, previous - 0.15);
+  const fibrinogenBaseline = S.cas?.init?.fibrinogen ?? 2.6;
+  const plateletBaseline = S.cas?.init?.plt ?? 240;
+  const fibrinogenConsumption = afe ? 2.85 : 2.4;
+  const plateletConsumption = afe ? 230 : 205;
+  if (change) {
+    S.fibrinogen = clamp((S.fibrinogen ?? fibrinogenBaseline) - fibrinogenConsumption * change, 0.2,
+      Math.max(S.fibrinogen ?? fibrinogenBaseline, fibrinogenBaseline));
+    S.plt = clamp((S.plt ?? plateletBaseline) - plateletConsumption * change, 5,
+      Math.max(S.plt ?? plateletBaseline, plateletBaseline));
+  }
+  // Ongoing consumption gradually uses replacement products while the insult persists.
+  if (drive > 0.6 && S.dicBurden > 0.45) {
+    const turnover = -Math.expm1(-dtMin * drive / 22);
+    const plateletTarget = Math.max(5, plateletBaseline - plateletConsumption * depletion);
+    const fibrinogenTarget = Math.max(0.2, fibrinogenBaseline - fibrinogenConsumption * depletion);
+    S.plt -= Math.max(0, S.plt - plateletTarget) * turnover;
+    S.fibrinogen -= Math.max(0, S.fibrinogen - fibrinogenTarget) * turnover;
+    if (S.plasmaFactorSupport > 0) S.plasmaFactorSupport *= 1 - turnover;
+  }
+  const visible = S.dicBurden >= (S.visibleDIC ? 0.45 : 0.60) &&
+    (S.fibrinogen < (S.visibleDIC ? 1.75 : 1.55) || S.plt < (S.visibleDIC ? 110 : 90));
+  if (visible !== !!S.visibleDIC) {
+    const findings = afe ? '静脉穿刺点及黏膜出现持续渗血' : '多处穿刺点及黏膜出现弥漫性渗血';
+    S.log.push([fmt(S.t), visible ? findings : '多处弥漫性渗血已缓解', visible ? 'warn' : 'info', S.t]);
+  }
+  S.visibleDIC = visible;
+}
+
 function coagulation(S) {
   const heparin = heparinActivity(S);
   let aspirin = 0;
@@ -2006,7 +2271,7 @@ function coagulation(S) {
   }
   const interaction = aspirin > 0 ? root.SUBSTANCES?.INTERACTIONS.find(isHeparinAspirinInteraction)?.eff.coag ?? 0 : 0;
   const heparinEffect = -0.35 * pumpEffectScale(heparin) + interaction * Math.min(1, aspirin, heparin);
-  return clamp((S.coag ?? 1) + (S.plasmaFactorSupport || 0) + heparinEffect + thrombolysis, 0.05, 2);
+  return clamp((S.coag ?? 1) + (S.plasmaFactorSupport || 0) + heparinEffect + thrombolysis - dicFactorDeficit(S), 0.05, 2);
 }
 
 function restoreCoagulation(S, saved) {
@@ -2888,6 +3153,8 @@ function advancePhysiology(S, dtSec) {
   const metabolic = metabolicInjuryEffects(S);
   const previousTime = S.t;
   S.t += dtSec;
+  const afe = hasAmnioticFluidEmbolism(S);
+  if (afe) advanceAfePulmonaryLoad(S);
   const tpeSeconds = ADVANCED.advanceTpe(S, dtSec);
   // Donor factors affect observed clotting while present, separately from endogenous synthesis.
   if (S.plasmaFactorSupport > 0 || tpeSeconds > 0) {
@@ -2918,6 +3185,7 @@ function advancePhysiology(S, dtSec) {
   /* ---------- 0. 体质 / 中毒（沿用旧钩子，只作为驱动） ---------- */
   /* 病例原有的苯二氮卓负荷沿用 60 min 衰减时间常数，病房给药由下方 PK 单独推进。 */
   if (tox.benzo > 0) tox.benzo *= Math.exp(-dtMin / 60);
+  advanceGastricIngestions(S, previousTime, dtSec);
   const benzoAvailable = 1 - flumazenilBlock(S);
   const benzoF = Math.min(1, (tox.benzo || 0) / 12) * benzoAvailable;
   const opF = Math.min(1, (tox.op || 0) / 5);
@@ -3152,6 +3420,10 @@ function advancePhysiology(S, dtSec) {
   if (S.vol < 4.2 && S.interstitium > 11.05) {
     const refill = Math.min(0.030 * (S.interstitium - 11), 0.02) * dtMin;
     S.interstitium -= refill; S.vol += refill;
+  } else if (afe && S.afeBloodLoss > 0.2 && S.vol < 4.2 && S.interstitium > 10.4) {
+    // Low capillary pressure mobilizes interstitial water after acute obstetric blood loss.
+    const refill = Math.min(0.020 * (4.2 - S.vol) * dtMin, S.interstitium - 10.4);
+    S.interstitium -= refill; S.vol += refill;
   }
   /* 尿量带走血管内水 */
   /* 利尿：60% 来自组织间液、40% 来自血浆——这是肺水肿"脱水救命但不塌血压"的机制 */
@@ -3184,7 +3456,7 @@ function advancePhysiology(S, dtSec) {
   /* ---------- 3. 血压（先用上一拍的状态，供灌注判定） ---------- */
   /* 心包填塞 / 张力性气胸都会抬高中心静脉压——这是「颈静脉怒张」的量化来源 */
   S.cvp = (S.cvp0 == null ? 4 : S.cvp0) + 10 * (S.tamponade || 0) + 4 * (S.tensionPTX || 0)
-    + (CORONARY_EMERGENCIES?.rightAtrialPressureOffset(S) ?? 0);
+    + (CORONARY_EMERGENCIES?.rightAtrialPressureOffset(S) ?? 0) + 4 * (S.afePulmonaryLoad || 0);
   const mapNow = computeMap(S);
   S.map = Math.round(mapNow);
 
@@ -3412,6 +3684,7 @@ function advancePhysiology(S, dtSec) {
       - (S.infection || 0) * 11.0
       - (S.hepatotox || 0) * 6.0 * (1 - tpeBurdenRelief)  // 肝衰竭所致的血管扩张
       - 6.0 * metabolic.heat
+      - 4.0 * (S.afePulmonaryLoad || 0)
       + (S.svrDrive || 0)               // 病理模块的血管收缩驱动（替代旧的 svrFloor 直接钳制）
       + 6.0 * (S.cholinergic || 0)      // 胆碱能 → 血管扩张
       + clamp(((S.icp || 0) - 0.60) * 45, 0, 18)   // Cushing：颅压高 → 外周阻力升（封顶，避免 SVR 冲到 50+）
@@ -3421,16 +3694,20 @@ function advancePhysiology(S, dtSec) {
   S.svr = lerp(S.svr, toneTarget, clamp(0.45 * dtMin, 0, 1));
 
   /* ---------- 11. 出血 / 红细胞质量 ---------- */
-  if (S.bleedRate && !S.bleedStopped) {
+  advanceDic(S, dtMin);
+  const focalBleed = S.bleedStopped ? 0 : (S.bleedRate || 0);
+  const diffuseBleed = S.visibleDIC ? 0.007 * S.dicBurden : 0;
+  const clotting = focalBleed || diffuseBleed || afe ? coagulation(S) * (1 - 0.045 * coolingDepth) : 1;
+  const obstetricLoss = afe ? advanceAfeBleeding(S, dtMin, clotting) : 0;
+  if (focalBleed || diffuseBleed || obstetricLoss) {
     /* 失血丢的是"全血"：红细胞质量与容量同比例下降 → Hb 不立刻掉，补液后才稀释
        （替代原来 S.hb -= bleedRate*22*dtMin 的即时贫血） */
     /* 出血受血压调制：MAP 越高出得越快 */
-    const clotting = coagulation(S) * (1 - 0.045 * coolingDepth);
     // 抑酸只给上消化道出血有限的血凝块保护，保留内镜止血指征。
     const acidSuppression = clamp((concOf['泮托拉唑'] || 0) + (concOf['奥美拉唑'] || 0) + (S.eff.ppi || 0), 0, 1);
     const upperGiRate = Math.min(S.bleedingSites?.bleed || 0, S.bleedRate);
-    const effectiveRate = S.bleedRate - 0.2 * upperGiRate * acidSuppression;
-    const lost = effectiveRate * pressF * dtMin / clamp(clotting, 0.15, 2.5);  // L
+    const effectiveRate = focalBleed + diffuseBleed - 0.2 * Math.min(focalBleed, upperGiRate || 0) * acidSuppression;
+    const lost = obstetricLoss + effectiveRate * pressF * dtMin / clamp(clotting, 0.15, 2.5);  // L
     const conc = S.rbcMass / Math.max(0.5, S.vol);        // g/L
     S.rbcMass = Math.max(20, S.rbcMass - lost * conc);
     S.vol = clamp(S.vol - lost, 1.5, 7.8);
@@ -3503,7 +3780,7 @@ function advancePhysiology(S, dtSec) {
   {
     const target = 0.3
       + Math.max(0, (S.coag || 1) - 1.02) * 60
-      + (S.infection || 0) * 3.5
+      + (S.infection || 0) * 3.5 + (S.dicBurden || 0) * 9
       + (S.bleedStopped ? 1.2 : 0)
       + (S.delivered ? 0.8 : 0)
       + (S.vent ? 0.5 : 0);
@@ -3631,6 +3908,7 @@ function advancePhysiology(S, dtSec) {
   if (S.rhythm === rhythmAtStepStart) evaluateRhythm(S, dtMin);
   if (nonShockableArrest) evaluateNonShockableArrest(S, dtMin, nativeSv, arrestEpinephrine);
   CARDIAC_EMERGENCIES?.advance(S, dtSec, { bp, drugActivity, infusionProgress, restoreSinusRhythm, triggerPulselessVt, refreshCardiacCirculation, fmt });
+  monitorLavage(S);
   ADVANCED.monitor(S);
   if (temperatureDevice === 'aorticBypass') ADVANCED.trackAorticStability(S, aorticPerfusionStable(S));
   if (tpeSeconds > 0 && ADVANCED.tpeRemainingSeconds(S) === 0) ADVANCED.finishTpe(S, fmt, '疗程完成');
@@ -3644,6 +3922,7 @@ function advancePhysiology(S, dtSec) {
 
   finishDelivery(S);
   trackCirculationObservation(S);
+  if (afe && S.running) trackAfeObservation(S);
   if (needsRenalObservation(S)) trackAkiObservation(S, previousTime);
 
   /* ---------- 19. 历史 ---------- */
@@ -3830,6 +4109,7 @@ function deathUnderlyingCause(S, mechanism) {
     if (S.stemi > 0.6 && !S.reperfused) return '持续心肌缺血';
   }
   if (S.tensionPTX > 0.45) return '张力性气胸';
+  if (hasAmnioticFluidEmbolism(S) && (S.afePulmonaryLoad >= 0.2 || S.visibleDIC || S.afeBloodLoss >= 0.5)) return '产后羊水栓塞';
   if (mechanism === 'hypox' || mechanism === 'dysoxia') {
     if (S.coHb >= 0.20 && mechanism === 'dysoxia') return '一氧化碳中毒';
     if (S.opioidTox && S.opioidDepress >= 0.7 && !S.vent && S.spontaneousRr <= 8) return '阿片类药物中毒';
@@ -4007,6 +4287,7 @@ function advanceCriticalCondition(S, dtSec) {
 }
 
 function triggerTerminalPea(S, mechanism, underlyingCause) {
+  const terminalMechanism = terminalCirculatoryMechanism(S, mechanism);
   S.rhythm = 'pea';
   S.arrests = (S.arrests || 0) + 1;
   S.asystoleInsult = 0;
@@ -4014,8 +4295,16 @@ function triggerTerminalPea(S, mechanism, underlyingCause) {
   if (!S.cprUnnecessary) stopCompressions(S);
   applyArrestPhysiology(S);
   S.arrestUnderlyingCause = underlyingCause;
-  S.arrestMechanism = TERMINAL_CONDITIONS[mechanism];
+  S.arrestMechanism = terminalMechanism;
   note(S, 'pea', '监护出现缓慢有组织电活动，患者无反应且无正常呼吸，请立即检查中央脉搏。', 'crit', true);
+}
+
+function terminalCirculatoryMechanism(S, mechanism) {
+  if (hasAmnioticFluidEmbolism(S) && (mechanism === 'shock' || mechanism === 'dysoxia')) {
+    if (S.afeBloodLoss >= 0.5 && S.vol < 3.2) return '失血性休克（产后出血）';
+    if (S.afePulmonaryLoad >= 0.5 && S.map < 45) return '急性右心循环衰竭（持续严重低灌注）';
+  }
+  return TERMINAL_CONDITIONS[mechanism];
 }
 
 function applyArrestPhysiology(S) {
@@ -4365,6 +4654,7 @@ function note(S, id, msg, lvl, newOccurrence = false) {
 }
 
 function finishCaseCare(S) {
+  if (S.lavage?.startedAt != null) finishLavage(S, S.t, '病例已结束');
   finishPumps(S);
   for (const order of S.pk || []) if (order.infusionMinutes) stopInfusion(S, order);
   ADVANCED.finish(S, fmt);
@@ -4595,6 +4885,17 @@ function dischargeCheck(S) {
   } else if (needsRenalObservation(S)) {
     assessAkiDischarge(S, add, observationDeadlines);
   }
+  if (S.visibleDIC) bad.push(issue('DIC 伴多处弥漫性渗血'));
+  if (hasAmnioticFluidEmbolism(S)) {
+    if (afeVisibleBleeding(S)) add('产后仍有活动性出血', true);
+    else if (!afeHemostasisStable(S)) add('复查血常规和凝血功能，确认产后止血稳定', S.hb < 70);
+    const endsAt = (S.afeStableSince ?? S.t) + AFE_STABLE_SECONDS;
+    if (!afeObservationReady(S)) add('产后需在自主氧合、灌注和止血达标后开始留观', false);
+    else if (S.t + 1e-7 < endsAt) {
+      add(`产后撤除急性支持后需连续稳定 10 分钟，还需 ${observationTime(Math.ceil(endsAt - S.t - 1e-7))}`, false);
+      observationDeadlines.push(endsAt);
+    }
+  }
   if (S.cas?.extra) bad.push(...S.cas.extra(S, issue));
   const observationEndsAt = observationDeadlines.length ? Math.min(...observationDeadlines) : null;
   return { ok: bad.length === 0, reasons: [...new Set(bad)], majorReasons: [...new Set(major)],
@@ -4760,7 +5061,7 @@ function examine(S, type) {
   const exam = EXAMS[type];
   const generator = root.CASEGEN || (typeof module !== 'undefined' && module.exports ? require('./generator.js') : null);
   const report = appendReport(S, { type, kind: 'exam', name: exam.reportName || exam.name,
-    ...DIAGNOSTICS.bedside(S, type, { bp, hasPulse, bedsideMentalSigns, vascularTone: generator?.vascularTone }),
+    ...DIAGNOSTICS.bedside(S, type, { bp, hasPulse, bedsideMentalSigns, afeVisibleBleeding, vascularTone: generator?.vascularTone }),
     sampledAt: S.t, reportedAt: S.t });
   if (type === 'central_pulse') {
     const present = !!report.values.centralPulse;
@@ -4844,7 +5145,7 @@ function testSample(S, id) {
   }
   const test = TESTS[id];
   const rows = test.reportKind === 'ecg' ? DIAGNOSTICS.ecgSample(S, id, sample) : test.group === 'imaging'
-    ? DIAGNOSTICS.imagingRows(S, id, sample) : DIAGNOSTICS.targetedSample(S, id, sample, { acetaminophenExposure, heparinActivity, coagulation });
+    ? DIAGNOSTICS.imagingRows(S, id, sample) : DIAGNOSTICS.targetedSample(S, id, sample, { acetaminophenExposure, heparinActivity, coagulation, dicFactorDeficit });
   return { t: S.t, s: sample, name: test.name, fields: test.fields, rows };
 }
 
@@ -5119,10 +5420,10 @@ const API = {
               EXAMS, EXAM_GROUPS, TEST_GROUPS, examine, reports, getReport, knownResults, craniotomyAssessment, ercpAssessment,
               auscultate, orderTest, pollTests, testValue, chestXrayReports, restoreChestXrayReports,
               computeMap, fmt, endCase, deathAttribution, setBleedingRate, restoreBleeding, caseDifficulty, allowsRiskyActions, procedureRisk, procedureRetryBlock, resolveProcedure,
-              benzodiazepineExposure, restoreBenzodiazepines, temperatureStatus, surfaceTemperatureBlocker, restoreTemperature, infusionDetails, infusionProgress, formattedBloodOrVolume, drugActivity, infusedDrugActivity: drugActivity,
+              benzodiazepineExposure, restoreBenzodiazepines, lavageAssessment, stopLavage, temperatureStatus, surfaceTemperatureBlocker, restoreTemperature, infusionDetails, infusionProgress, formattedBloodOrVolume, drugActivity, infusedDrugActivity: drugActivity,
               stopInfusion, insulinActivity, triggerVf,
                pumpRate, pumpOrder, pumpEffect, pumpDelivery, pausePump, stopPump, finishPumps, finishCaseCare, drugPrice, restoreDrugCost,
-               coagulation, heparinActivity, activeCirculationSupport,
+               coagulation, heparinActivity, dicFactorDeficit, afeVisibleBleeding, activeCirculationSupport,
               hill, computePh, computePcwp, effectiveDeadSpace, roomAirSaturation, restoreCardiorespiratory, restoreDischargeObservation };
 if (typeof module !== 'undefined' && module.exports) module.exports = { ...API, lactateReadings };
 root.LIFE = API;

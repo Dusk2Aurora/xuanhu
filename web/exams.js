@@ -79,7 +79,7 @@ const TESTS = {
   cxr: { group: 'imaging', name: '床旁胸片', min: 15, cost: 90, fields: [], desc: '查看肺实质阴影、肺水肿及胸腔积气征象。' },
   lungus: { group: 'imaging', name: '床旁肺超声', min: 3, cost: 100, fields: [], desc: '观察肺滑动和 B 线，辅助辨别气胸与肺间质水肿。' },
   echo: { group: 'imaging', name: '床旁心脏超声', min: 5, cost: 150,
-    fields: ['regionalWallMotionAbnormality', 'rvHypokinesis'], desc: '观察心包积液、室壁运动和左右心室收缩。' },
+    fields: ['regionalWallMotionAbnormality', 'rvHypokinesis', 'rvDilation'], desc: '观察心包积液、心室大小和运动。' },
   coronary_angio: { group: 'imaging', name: '冠状动脉造影', min: 15, cost: 1650,
     fields: ['coronaryCulprit', 'coronaryStenosis', 'coronaryFlow'],
     desc: '经心内科评估后检查冠脉狭窄和远端血流。',
@@ -217,6 +217,10 @@ function bedside(S, type, E) {
         tender.length ? tender.join('、') + '可见压痛' : '未引出明确局限性压痛',
       S.gcs > 8 && tender.length > 0 && '异常'),
       row('耻骨上区', retention(S) ? '膨隆，可触及充盈膀胱' : '未触及明显膀胱膨隆')];
+      if (withTag(S, 'amnioticFluidEmbolism')) {
+        const bleeding = E.afeVisibleBleeding(S);
+        rows.push(row('产垫', bleeding ? '新鲜血迹持续增多' : '当前未见新鲜血迹明显增多', bleeding && '异常'));
+      }
       break;
     }
     case 'urine': {
@@ -247,6 +251,7 @@ function bedside(S, type, E) {
       if (S.temp >= 39) signs.push('皮肤热');
       rows = [row('皮色与湿度', signs.join('；') || '未见明显异常', signs.length > 0 && '异常'),
         row('外露皮肤', injuries.join('；') || '未见明显外露伤口', injuries.length > 0 && '异常')];
+      if (S.visibleDIC) rows.push(abnormal('穿刺点与黏膜', '可见多处持续渗血'));
       break;
     }
     case 'temp':
@@ -423,11 +428,14 @@ function targetedSample(S, type, sample, E) {
     case 'coag': {
       const fibrinogen = S.fibrinogen ?? 2.6;
       const antiXa = E.heparinActivity(S) * 1.4;
-      const uncorrectedInjury = Math.max(0, (S.hepatotox || 0) - (S.plasmaFactorSupport || 0) / 0.78);
-      sample.inr = rounded(1 + 4.8 * (root.SUBSTANCES?.warfarinEffect(S) || 0) + 2 * uncorrectedInjury, 2);
+      const plasmaSupport = S.plasmaFactorSupport || 0;
+      const liverFactorDeficit = 0.78 * (S.hepatotox || 0);
+      const uncorrectedInjury = Math.max(0, liverFactorDeficit - plasmaSupport) / 0.78;
+      const consumed = Math.max(0, E.dicFactorDeficit(S) - Math.max(0, plasmaSupport - liverFactorDeficit)) / 0.7;
+      sample.inr = rounded(1 + 4.8 * (root.SUBSTANCES?.warfarinEffect(S) || 0) + 2 * uncorrectedInjury + 1.8 * consumed, 2);
       sample.thrombinTime = rounded(17 + 81 * (S.dabigatranLoad || 0) + 9 * Math.max(0, 1.7 - fibrinogen), 1);
       sample.fibrinogen = rounded(fibrinogen, 2);
-      sample.aptt = rounded(29 + 64 * antiXa + 18 * uncorrectedInjury + 10 * (S.dabigatranLoad || 0), 1);
+      sample.aptt = rounded(29 + 64 * antiXa + 18 * uncorrectedInjury + 10 * (S.dabigatranLoad || 0) + 23 * consumed, 1);
       sample.heparinAntiXa = rounded(antiXa, 2);
       const rows = labRows(type, sample);
       const pump = S.pumps?.heparin;
@@ -503,15 +511,19 @@ function imagingRows(S, type, sample) {
     case 'echo': {
       const rightWall = S.rvInfarct >= 0.18;
       const lateralWall = S.coronaryIschemia >= 0.18;
+      const acuteRightHeartStrain = S.afePulmonaryLoad >= 0.42;
+      const rightHypokinesis = rightWall || S.afePulmonaryLoad >= 0.68;
       sample.regionalWallMotionAbnormality = Number(rightWall || lateralWall);
-      sample.rvHypokinesis = Number(rightWall);
+      sample.rvHypokinesis = Number(rightHypokinesis);
+      sample.rvDilation = Number(acuteRightHeartStrain);
       return [
         row('心包', S.tamponade >= 0.35 ? '心包积液伴右心腔受压' : S.tamponade > 0
           ? '可见少量积液，未见明显右心受压' : '未见明显心包积液', S.tamponade > 0 && '异常'),
         row('左室收缩', (S.cEff || S.contractility) < 0.6 ? '左室整体收缩减弱' : '左室整体收缩未见明显减弱'),
         ...(rightWall || lateralWall ? [abnormal('左室节段运动', rightWall ? '下壁收缩减弱' : '前外侧壁收缩减弱')] : []),
-        row('右室', rightWall ? '右室游离壁收缩减弱' : S.pvr >= 5.5 ? '右室压力负荷增高' : '未见明显右室压力负荷征象',
-          (rightWall || S.pvr >= 5.5) && '异常'),
+        row('右室', acuteRightHeartStrain ? (rightHypokinesis ? '右室扩大，游离壁收缩减弱' : '右室扩大') :
+          rightWall ? '右室游离壁收缩减弱' : S.pvr >= 5.5 ? '右室压力负荷增高' : '未见明显右室压力负荷征象',
+          (acuteRightHeartStrain || rightWall || S.pvr >= 5.5) && '异常'),
       ];
     }
     case 'coronary_angio':

@@ -42,7 +42,7 @@ def main():
 
     current = re.search(r'versionCode\s+(\d+)', text)
     current_code = int(current.group(1)) if current else 0
-    final_code = max(want_code, current_code + 1 if current_code >= want_code else want_code)
+    final_code = max(want_code, current_code)   # 相等时保持不变，避免每次构建无谓 +1
 
     text = re.sub(r'versionCode\s+\d+', 'versionCode %d' % final_code, text, count=1)
     text = re.sub(r'versionName\s+"[^"]*"', 'versionName "%s"' % version, text, count=1)

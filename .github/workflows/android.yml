@@ -36,6 +36,9 @@ jobs:
           npm install --no-audit --no-fund
           npx cap copy android
 
+      - name: 对齐 Android 版本号（versionName/versionCode 跟 APP_VERSION 一致）
+        run: python3 tools/sync_android_version.py
+
       - name: 还原签名密钥
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -52,6 +55,14 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon --console=plain
+
+      - name: 核对 APK 清单里的版本号
+        run: |
+          VERSION=$(grep -oP "const APP_VERSION = '\K[^']+" prototype/game.js)
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          BADGING=$("$AAPT" dump badging app/android/app/build/outputs/apk/release/app-release.apk | head -1)
+          echo "$BADGING"
+          echo "$BADGING" | grep -q "versionName='$VERSION'" || { echo "APK 清单版本不是 $VERSION"; exit 1; }
 
       - name: 重命名并核对版本
         run: |

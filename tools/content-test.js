@@ -807,6 +807,10 @@ function checkBiliaryPancreatitis() {
   const legacyReasons = E.dischargeCheck(legacy).reasons.join('；');
   assert.match(legacyReasons, /有效循环血量.*尿量.*肌酐/);
   assert.doesNotMatch(legacyReasons, stoneReason);
+  const volumeReason = vol => E.dischargeCheck({ ...legacy, vol }).reasons.find(reason => reason.startsWith('有效循环血量'));
+  assert.equal(volumeReason(3.87), '有效循环血量 3.87 L，出院目标 ≥3.90 L');
+  assert.equal(volumeReason(3.8999), '有效循环血量 略低于 3.90 L，出院目标 ≥3.90 L');
+  assert.equal(volumeReason(3.90), undefined);
   Object.assign(legacy, G.BASE, { ph: 7.4 });
   E.restoreDischargeObservation(legacy, legacy);
   const observation = E.dischargeCheck(legacy);

@@ -172,6 +172,66 @@ async function checkSpecialtyIntake(page) {
   assert.deepEqual(await admissionKey(page), legacy);
 }
 
+async function checkAuxiliarySearch(page) {
+  const rows = page.locator('#sheetList');
+  const search = rows.getByRole('searchbox', { name: '搜索辅助检查' });
+  const ultrasound = rows.getByRole('button', { name: /^肝胆超声/ });
+  const imaging = rows.getByRole('button', { name: /^影像与超声/ });
+  const startCase = async (difficulty, seed, version) => {
+    await page.evaluate(({ difficulty, seed, version }) => {
+      const game = window.__LIFE_GAME;
+      game.startCase(window.CASEGEN.generateVersion(difficulty, seed, version), true, difficulty);
+    }, { difficulty, seed, version });
+    await page.locator('#admissionIntro').click();
+    await page.locator('#btnBody').click();
+  };
+
+  // A specialty case without pancreatitis and one with a bile-duct stone share the same catalog entry.
+  for (const seed of [212, 273]) {
+    await startCase(7, seed, 12);
+    assert.doesNotMatch(await rows.innerText(), /肝胆超声|胆结石/);
+    await imaging.click();
+    assert.match(await ultrasound.innerText(), /10 min\s+¥150/);
+    await rows.getByRole('button', { name: /^返回检查/ }).click();
+    for (const query of ['肝胆超声', ' 腹部超声 ', '胆道', '胆结石']) {
+      await search.fill(query);
+      assert.equal(await ultrasound.count(), 1);
+      assert.match(await ultrasound.innerText(), /10 min\s+¥150/);
+      assert.doesNotMatch(await rows.innerText(), /胆总管结石|ERCP/);
+    }
+    await search.fill('abc');
+    assert.match(await rows.innerText(), /没有匹配的辅助检查/);
+    await search.fill('');
+    assert.equal(await imaging.isVisible(), true);
+    if (seed === 273) {
+      await search.fill('胆结石');
+      await ultrasound.click();
+      assert.equal(await search.inputValue(), '胆结石');
+      assert.match(await ultrasound.innerText(), /待出报告/);
+      await page.evaluate(() => {
+        const { S } = window.__LIFE_GAME;
+        S.t = S.tests.biliary_us.readyAt;
+        window.tickWard();
+      });
+      await rows.getByRole('button', { name: '查看上次报告' }).click();
+      assert.match(await page.locator('#dKv').innerText(), /胆总管\s+内见结石/);
+      await page.locator('#detailX').click();
+    }
+    await page.locator('#sheetClose').click();
+  }
+
+  for (const [difficulty, version] of [[7, 11], [6, 12]]) {
+    await startCase(difficulty, 273, version);
+    await search.fill('胆结石');
+    assert.equal(await ultrasound.count(), 0);
+    assert.match(await rows.innerText(), /没有匹配的辅助检查/);
+    await search.fill('');
+    await imaging.click();
+    assert.equal(await ultrasound.count(), 0);
+    await page.locator('#sheetClose').click();
+  }
+}
+
 async function checkPresentationWarmup(page) {
   for (const fatal of [true, false]) {
     const result = await page.evaluate(fatal => {
@@ -488,8 +548,10 @@ async function main() {
     assert.deepEqual([imported.seed, imported.patient.name, imported.cases], [701246779, '宋强', ['liverFailure', 'trauma']]);
     assert.equal(await page.evaluate(() => window.__LIFE_GAME.beds.length), bedsBefore + 1);
     await checkLavageOrder(page);
+    await page.locator('#sheetClose').click();
+    await checkAuxiliarySearch(page);
     assert.deepEqual(errors, []);
-    console.log('Presentation warmup, emergency intake, report reload, action deductions, specialty handoff, expert guidance and gastric lavage passed.');
+    console.log('Presentation warmup, emergency intake, report reload, action deductions, specialty handoff, expert guidance, gastric lavage and auxiliary test search passed.');
   } finally {
     await browser.close();
   }

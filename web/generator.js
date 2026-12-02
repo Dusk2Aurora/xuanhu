@@ -108,7 +108,7 @@ function caseMeasureReasons(primary, S) {
   for (const m of primary) {
     for (const [key, rule] of Object.entries(m.measures || {})) {
       const limit = m.id === 'apap' && key === 'cr' ? S.cas?.apapRenalDischargeLimit ?? rule : rule;
-      const reading = CASE_MEASURES[key](S, limit);
+      const reading = CASE_MEASURES[key](S, limit, primary);
       if (!reading) continue;
       const { label, value, target } = reading;
       const metric = key === 'urinePerKg' ? 'uo' : key;
@@ -132,7 +132,13 @@ const CASE_MEASURES = {
     const value = root.LIFE?.coagulation(S) ?? S.coag ?? 1;
     return value < min && { label: '凝血功能', value: value.toFixed(2), target: `≥${min.toFixed(2)}` };
   },
-  vol: (S, min) => S.vol < min && { label: '有效循环血量', value: `${S.vol.toFixed(1)} L`, target: `≥${min} L` },
+  vol(S, min, primary) {
+    if (!(S.vol < min)) return;
+    const rounded = S.vol.toFixed(2);
+    const touchesGoal = S.vol < Number(rounded) && primary.some(m => m.measures?.vol === Number(rounded));
+    const value = touchesGoal ? `略低于 ${rounded} L` : `${rounded} L`;
+    return { label: '有效循环血量', value, target: `≥${min.toFixed(2)} L` };
+  },
   uo: (S, min) => S.uo < min && { label: '尿量', value: `${Math.round(S.uo * 60 * 100) / 100} mL/h`, target: `≥${min * 60} mL/h` },
   urinePerKg(S, min) {
     const rate = S.uo * 60 / (S.weight || 70);

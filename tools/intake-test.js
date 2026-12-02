@@ -231,7 +231,7 @@ assert.match(I.ask(legacyExposure, 'witness', 'medications').evidence[0].text, /
 
 const persisted = E.create(G.generate(6, 42, ['organophosphate']));
 const { chief, contacts } = I.init(persisted);
-persisted.intake = JSON.parse(JSON.stringify({ version: 1, difficulty: 6, chief, contacts,
+persisted.intake = JSON.parse(JSON.stringify({ version: 1, difficulty: '6', chief, contacts,
   known: [{ id: 'intake-1p67tvx', section: 'present', text: exposureText, source: 'witness',
     sourceLabel: '现场目击者', minutesBefore: null, obtainedAt: 127 }],
 }));
@@ -242,6 +242,7 @@ for (const topic of ['present', 'medications']) {
   assert.equal(result.evidence[0].obtainedAt, 127);
 }
 assert.equal(I.view(persisted).known.length, 2);
+assert.equal(I.view(persisted).difficulty, 6);
 assert.equal(I.ask(persisted, 'witness', 'typo').status, 'unavailable');
 assert.equal(I.view(persisted).inquiries.length, 0);
 
@@ -362,5 +363,23 @@ for (const seed of [42, 43]) {
   assert.deepEqual(rebuilt.cas.cases, original.cas.cases);
   assert.equal(SHARE.make(rebuilt), exported);
   assert.equal(SHARE.parse(code + '\n' + exported).ok, false);
+}
+{
+  const oldCode = 'HX2-eyJ2IjoyLCJjIjoiZ2VuIiwicyI6MzA1MjksImciOjExLCJkIjo3LCJwIjp7Im4iOiLlvKDmtakiLCJ4Ijoi55S3IiwiYSI6MzksInciOjg2LCJoIjoxNzl9fQ-z78m';
+  const { data } = SHARE.parse(oldCode);
+  for (const [version, difficulty, savedDifficulty, visible] of [[11, 7, '7', false], [12, 7, ' 7 ', true], [12, 6, '6', false]]) {
+    const admission = { ...data, g: version, d: difficulty };
+    const original = SHARE.rebuild(admission, E);
+    const saved = JSON.parse(JSON.stringify({ intake: { ...I.init(original), difficulty: savedDifficulty } }));
+    const restored = Object.assign(SHARE.rebuild(admission, E), saved);
+    assert.equal(I.view(restored).difficulty, difficulty);
+    assert.equal(E.TESTS.biliary_us.visible(restored), visible);
+    assert.equal(E.ACTIONS.ercp.visible(restored), visible);
+    assert.equal(SHARE.make(restored), version === 11 ? oldCode : SHARE.make(original));
+  }
+  const malformed = SHARE.rebuild({ ...data, g: 12 }, E);
+  I.init(malformed).difficulty = '7.5';
+  assert.equal(I.view(malformed).difficulty, '7.5');
+  assert.equal(E.TESTS.biliary_us.visible(malformed), false);
 }
 console.log('入院问诊与会诊码回归通过');

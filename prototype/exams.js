@@ -87,6 +87,7 @@ const TESTS = {
     unavailable: S => root.CORONARY_EMERGENCIES?.angiographyBlocker(S) || '请先完成急性冠脉综合征评估。' },
   fast: { group: 'imaging', name: '创伤床旁超声（FAST）', min: 5, cost: 150, fields: [], desc: '观察腹腔、盆腔有无游离液体。' },
   biliary_us: { group: 'imaging', name: '肝胆超声', min: 10, cost: 150, fields: ['gallbladderStone', 'bileDuctStone'],
+    aliases: ['腹部超声', '胆道', '胆结石', '胆囊结石', '胆总管结石'],
     desc: '观察胆囊、胆总管和胆管扩张情况。', visible: biliaryWorkupVisible },
   cthead: { group: 'imaging', name: '头颅 CT 平扫', min: 8, cost: 360, fields: ['epiduralHematomaVolume'],
     desc: '急诊评估颅内出血和占位效应。报告时间为模拟值。' },

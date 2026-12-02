@@ -394,9 +394,12 @@ function upgradeIntake(S, saved) {
 }
 
 function init(S, fixedDifficulty = 1) {
-  if (S.intake?.version === VERSION) return S.intake;
-  if (S.intake?.version === 1) {
-    S.intake = upgradeIntake(S, S.intake);
+  if (S.intake?.version === 1) S.intake = upgradeIntake(S, S.intake);
+  if (S.intake?.version === VERSION) {
+    const { difficulty } = S.intake;
+    if (typeof difficulty === 'string' && /^[1-7]$/.test(difficulty.trim())) {
+      S.intake.difficulty = Number(difficulty);
+    }
     return S.intake;
   }
   const difficulty = Math.max(1, Math.min(7, Math.trunc((S.diff ?? S.cas?.diff ?? fixedDifficulty) || 1)));

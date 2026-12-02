@@ -540,7 +540,6 @@ function openSheet(title, sub, rows, patient, expandedGroups) {
   const header = $('#sheetTitle');
   const sameMenu = $('#sheet').classList.contains('on') && header.dataset.title === title && header.dataset.subtitle === sub;
   const position = sameMenu ? list.scrollTop : 0;
-  const focus = sameMenu && list.contains(document.activeElement) ? document.activeElement : null;
   header.dataset.title = title;
   header.dataset.subtitle = sub;
   header.innerHTML = `${escapeHtml(title)} <small>${escapeHtml(sub)}</small>`;
@@ -548,6 +547,14 @@ function openSheet(title, sub, rows, patient, expandedGroups) {
   delete $('#sheetTitle').dataset.testGroup;
   delete $('#sheetTitle').dataset.eligible;
   delete $('#sheetTitle').dataset.observation;
+  $('#sheet').classList.add('on');
+  $('#mask').classList.add('on');
+  renderSheetRows(list, rows, patient, expandedGroups, sameMenu);
+  list.scrollTop = position;
+}
+
+function renderSheetRows(list, rows, patient, expandedGroups, preserveFocus) {
+  const focus = preserveFocus && list.contains(document.activeElement) ? document.activeElement : null;
   const items = [];
   const renderRow = r => {
     const i = items.push(r) - 1;
@@ -567,7 +574,7 @@ function openSheet(title, sub, rows, patient, expandedGroups) {
   }
   list.querySelectorAll('button[data-i]').forEach(el => {
     el.addEventListener('click', () => {
-      if (el.disabled || !list.contains(el) || !$('#sheet').classList.contains('on')) return;
+      if (el.disabled || !el.isConnected || !list.contains(el) || !$('#sheet').classList.contains('on')) return;
       if (!hasCurrentSaveEpoch()) return;
       if (patient && !isCurrentPatient(patient)) return;
       const row = items[+el.dataset.i];
@@ -575,13 +582,10 @@ function openSheet(title, sub, rows, patient, expandedGroups) {
       else row.run?.();
     });
   });
-  $('#sheet').classList.add('on');
-  $('#mask').classList.add('on');
   if (focus?.dataset.i) list.querySelector(`button.${focus.className.split(' ')[0]}[data-i="${focus.dataset.i}"]`)?.focus({ preventScroll: true });
   if (focus?.matches('.action-group > summary')) {
     list.querySelector(`[data-action-group="${focus.parentElement.dataset.actionGroup}"] > summary`)?.focus({ preventScroll: true });
   }
-  list.scrollTop = position;
 }
 let returnToLobby = false;
 function closeSheet() {
@@ -2163,7 +2167,22 @@ function examineLungs() {
 
 function openChecks(patient) {
   if (!isCurrentPatient(patient)) return;
-  const rows = [
+  openSheet('检查', patient.patient.name, [], patient);
+  $('#sheetList').innerHTML = `
+    <input id="checkSearch" type="search" aria-label="搜索辅助检查" placeholder="搜索辅助检查" autocomplete="off"
+      style="min-height:44px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--subtle);color:var(--ink);font:inherit">
+    <div id="checkList"></div>`;
+  $('#checkSearch').addEventListener('input', () => renderChecks(patient));
+  renderChecks(patient);
+}
+
+function renderChecks(patient) {
+  const query = $('#checkSearch').value.trim().toLowerCase();
+  const rows = query ? E.TEST_GROUPS.flatMap(group => {
+    const matches = groupTests(patient, group.id).filter(([, test]) =>
+      [test.name, ...(test.aliases || [])].some(term => term.toLowerCase().includes(query)));
+    return matches.length ? [{ sec: group.name }, ...testRows(patient, matches, () => renderChecks(patient))] : [];
+  }) : [
     { n: '问诊与院前资料', tag: '患者、陪同者与既有记录', amt: '选择来源', run: () => openHistorySources(patient) },
     { n: '床旁查体', tag: '选部位观察、触诊或听诊', amt: '选择项目', run: () => openExamList(patient) },
     { sec: '辅助检查' },
@@ -2172,7 +2191,8 @@ function openChecks(patient) {
       return { n: group.name, tag: '', amt: tests.length + ' 项', run: () => openTestGroup(patient, group.id) };
     }),
   ];
-  openSheet('检查', patient.patient.name, rows, patient);
+  if (!rows.length) rows.push({ sec: '没有匹配的辅助检查' });
+  renderSheetRows($('#checkList'), rows, patient, undefined, true);
 }
 
 function openExamList(patient) {
@@ -2194,7 +2214,7 @@ function openExamList(patient) {
 function openTestGroup(patient, id) {
   const group = E.TEST_GROUPS.find(item => item.id === id);
   if (!group) return;
-  const rows = testRows(patient, id);
+  const rows = testRows(patient, groupTests(patient, id), () => openTestGroup(patient, id));
   rows.push({ n: '返回检查', tag: '', amt: '返回', run: () => openChecks(patient) });
   openSheet(group.name, patient.patient.name, rows, patient);
   $('#sheetTitle').dataset.testGroup = id;
@@ -2325,11 +2345,12 @@ function refreshDischargeAssessment(patient, assessment) {
 }
 
 function groupTests(patient, group) {
-  return Object.entries(E.TESTS).filter(([, test]) => test.group === group && (!test.visible || test.visible(patient)));
+  return Object.entries(E.TESTS).filter(([, test]) =>
+    test.group === group && !test.medicationOnly && (!test.visible || test.visible(patient)));
 }
 
-function testRows(patient, group) {
-  return groupTests(patient, group).filter(([, test]) => !test.medicationOnly).map(([id, t]) => ({
+function testRows(patient, tests, refresh) {
+  return tests.map(([id, t]) => ({
     n: t.name, tag: patient.tests[id] && !patient.tests[id].done ? '待出报告' : t.min + ' min',
     related: E.reports(patient, id).length
       ? { label: '查看上次报告', run: () => openReportType(patient, id) } : null,
@@ -2350,7 +2371,7 @@ function testRows(patient, group) {
       }
       checkBudget();
       saveGame();
-      openTestGroup(patient, group);
+      refresh();
       toast(`已开 ${t.name}，${t.min} 分钟后出结果`);
       renderAll();
     },
@@ -2944,12 +2965,15 @@ function loop(ts) {
       patient.bedCost = (patient.bedCost || 0) + hourlyRate * (patient.t - from) / 3600;
       if (patient.t > from) checkBudget(patient);
     }
-    const checkGroup = $('#sheet').classList.contains('on') && $('#sheetTitle').dataset.testGroup;
+    const checksOpen = $('#sheet').classList.contains('on');
+    const checkGroup = checksOpen && $('#sheetTitle').dataset.testGroup;
+    const checkSearch = checksOpen && $('#checkSearch')?.value.trim();
     const reportsOpen = $('#detail').classList.contains('on') && $('#detail').dataset.view === 'reports';
-    const pending = checkGroup || reportsOpen ? Object.values(S.tests).filter(order => !order.done) : [];
+    const pending = checkGroup || checkSearch || reportsOpen ? Object.values(S.tests).filter(order => !order.done) : [];
     for (const b of beds) { try { E.pollTests(b.S); } catch (e) {} }
     if (pending.some(order => order.done) && isCurrentPatient(S)) {
       if (checkGroup) openTestGroup(S, checkGroup);
+      if (checkSearch) renderChecks(S);
       if (reportsOpen) refreshOpenReports();
     }
     const notices = [...emergencyAlerts];
@@ -4296,7 +4320,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.61.7';
+const APP_VERSION = '1.61.8';
 /* 官方入口：GitHub Pages 放网页版（每次 push 自动部署），
    Releases 放安装包（CI 构建，固定地址永远最新）。 */
 const OFFICIAL_SITE = 'https://shuangyewu-9264.github.io/xuanhu';
@@ -5430,6 +5454,7 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.61.8', notes: ['检查目录支持按名称和常用别名查找项目，N7 可用「腹部超声」查找肝胆超声。', '修正出院评估中循环血量接近目标时的显示，并兼容难度以数字文本保存的旧床位。'] },
   { v: '1.61.7', notes: ['N7 新增独立专科病例羊水栓塞，产后急性心肺衰竭可伴凝血消耗和弥漫性出血。', '完善 DIC 的进展与恢复，肉眼可见弥漫性渗血时在临床状态显示 DIC。', '洗胃按实际口服时间减少胃内残留，可中止续作，并与气道保护判定联动。'] },
   { v: '1.61.6', notes: ['新生成的 N7 胰腺炎病例新增肝胆超声和 ERCP 取石。仅胆总管结石需要取石后出院。'] },
   { v: '1.61.5', notes: ['适当简化了左心衰。'] },

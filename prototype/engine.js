@@ -5406,7 +5406,7 @@ function finalScore(S) {
 const API = {
   MENTOR_DEDUCTION_POINTS, hasPulse, isArrest, DEFIB_ENERGIES, setDefibEnergy, defibChargeSeconds, defibChargeStart, defibChargeRemaining,
   setIdentity(p) { IDENTITY = p || null; }, CASES, DRUGS, ACTIONS, TESTS, DELIVERY_DURATION, create, restorePatient, tick, give, acetaminophenExposure, setEnv, finalScore, scoreBreakdown, bp, snapshot,
-              orderMedication, accessState, accessOptions, startAccess, accessRemaining,
+              medicationOrder, orderMedication, accessState, accessOptions, startAccess, accessRemaining,
               REALISM_BONUS, ventilatorSettings, setVentilatorSettings, setVentilatorFlow, oxygenSettings, setOxygenFlow,
               ADVANCED_DEVICES: ADVANCED.DEVICES, advancedDevice, advancedDeviceAction, advancedDeviceReadings, ttmStartBlocker, vaEcmoReadings, iabpStartBlocker,
               tpeStartBlocker: ADVANCED.tpeStartBlocker, tpeResumeBlocker, dialysisStartBlocker, stopDialysis,

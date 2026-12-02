@@ -820,11 +820,6 @@ function accessSummaryTag(patient) {
   return `<span data-access-summary>${escapeHtml(accessSummary(patient))}</span>`;
 }
 
-function promptForAccess(back) {
-  back();
-  toast('请到「操作」建立血管通路，完成后重新开药。', true);
-}
-
 function accessOptionRow(patient, option, menu, afterStart = menu) {
   const { attempt, lines } = E.accessState(patient);
   const running = attempt?.type === option.type;
@@ -860,16 +855,15 @@ function openAccessConfirmation(patient, option, menu, afterStart) {
   ], patient);
 }
 
-function openRoutineAccess(patient) {
+function openRoutineAccess(patient, back = () => openActionSheet(patient), backLabel = '返回操作') {
   if (!isCurrentPatient(patient)) return;
-  const back = () => openActionSheet(patient);
   if (E.accessState(patient).attempt) {
     openAccessProgress(patient, back);
     return;
   }
   const rows = E.accessOptions(patient).filter(option => option.type !== 'cvc')
-    .map(option => accessOptionRow(patient, option, () => openRoutineAccess(patient), back));
-  rows.push({ n: '返回操作', tag: '', amt: '返回', run: back });
+    .map(option => accessOptionRow(patient, option, () => openRoutineAccess(patient, back, backLabel), back));
+  rows.push({ n: backLabel, tag: '', amt: '返回', run: back });
   openSheet('血管通路', patient.patient.name, rows, patient);
 }
 
@@ -1224,6 +1218,14 @@ function refreshDrugSkinTest(patient, button) {
   if (status.textContent !== text) status.textContent = text;
 }
 
+function refreshDrugAccess(patient, button) {
+  const missing = !E.accessState(patient).available;
+  const label = missing ? '前往建立通路' : button.dataset.orderLabel;
+  if (button.textContent !== label) button.textContent = label;
+  button.toggleAttribute('data-open-access', missing);
+  button.disabled = !missing && button.dataset.sameRate === 'true';
+}
+
 function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', returnAfterApply = false, initialRoute } = {}) {
   const routes = (it.routes && it.routes.length) ? it.routes : [{ r: it.route, d: it.dose, on: it.onset, du: it.dur }];
   const pausedPumpRate = () => patient.pumps?.[it.id]?.pausedRate || 0;
@@ -1235,6 +1237,7 @@ function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', r
   const render = () => {
     if (!isCurrentPatient(patient)) return;
     const rt = routes[ri];
+    $('#sheetTitle').dataset.view = 'drug-config';
     const infusion = window.SUBSTANCES.infusionMinutesFor(rt, dose);
     const pump = rt.pumpHalfLife;
     const unit = rt.unit || it.unit;
@@ -1327,12 +1330,17 @@ function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', r
     const execute = (event, action) => {
       if (!$('#sheetList').contains(event.currentTarget) || !$('#sheet').classList.contains('on') ||
           !hasCurrentSaveEpoch() || !isCurrentPatient(patient)) return;
+      if (action === 'apply' && event.currentTarget.hasAttribute('data-open-access')) {
+        if (E.accessState(patient).available) render();
+        else openRoutineAccess(patient, render, '返回给药');
+        return;
+      }
       const assessment = action === 'apply' && !currentRate && !pausedRate ? assessTreatment(patient, 'drug', it.id, { dose }) : null;
       const result = action === 'stop' ? E.stopPump(patient, it.id) : action === 'pause' ? E.pausePump(patient, it.id) :
         E.orderMedication(patient, it.id, dose, rt.r);
       if (result == null) return;
       if (action === 'apply' && result.status !== 'given') {
-        if (result.status === 'access') promptForAccess(back);
+        if (result.status === 'access') openRoutineAccess(patient, render, '返回给药');
         else toast(escapeHtml(result.reason || '请复核当前医嘱'), true);
         return;
       }
@@ -1346,7 +1354,13 @@ function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', r
       renderAll();
       if (returnAfterApply) back();
     };
-    $('#sheetList').querySelector('#dGo').addEventListener('click', event => execute(event, 'apply'));
+    const giveButton = $('#dGo');
+    if (E.medicationOrder(it.id, dose, rt.r)?.vascular) {
+      giveButton.dataset.orderLabel = order;
+      giveButton.dataset.sameRate = String(!!sameRate);
+      refreshDrugAccess(patient, giveButton);
+    }
+    giveButton.addEventListener('click', event => execute(event, 'apply'));
     $('#sheetList').querySelector('#dStop')?.addEventListener('click', event => execute(event, 'stop'));
     $('#sheetList').querySelector('#dPause')?.addEventListener('click', event => execute(event, 'pause'));
   };
@@ -1415,13 +1429,14 @@ function openEnvSheet(patient) {
 function drugRows() {
   const patient = S;
   return Object.entries(E.DRUGS).map(([id, d]) => ({
-    n: d.name, tag: d.routes?.[0] || '', amt: d.defaultDose + ' ' + d.unit + ' · ' + money(E.drugPrice(d, d.defaultDose, patient.patient)),
+    n: d.name, tag: d.routes?.[0] || '', amt: E.medicationOrder(id, d.defaultDose, d.routes?.[0])?.vascular && !E.accessState(patient).available
+      ? '前往建立通路' : d.defaultDose + ' ' + d.unit + ' · ' + money(E.drugPrice(d, d.defaultDose, patient.patient)),
     run: () => {
       const route = (d.routes && d.routes[0]) || '';
       const assessment = assessTreatment(patient, 'drug', id, { dose: d.defaultDose });
       const result = E.orderMedication(patient, id, d.defaultDose, route);
       if (result.status !== 'given') {
-        if (result.status === 'access') promptForAccess(openDrugSheet);
+        if (result.status === 'access') openRoutineAccess(patient, () => openDrugSheet(), '返回给药');
         else toast(escapeHtml(result.reason || '请复核当前医嘱'), true);
         return;
       }
@@ -3091,6 +3106,10 @@ function renderHUD() {
   if ($('#sheet').classList.contains('on')) {
     const panel = $('#sheetTitle').dataset;
     if (panel.view === 'access') refreshAccessSheet(S);
+    if (panel.view === 'drug-config') {
+      const button = $('#dGo[data-order-label]');
+      if (button) refreshDrugAccess(S, button);
+    }
     const skinButton = $('#sheetList [data-skin-test]');
     if (skinButton) refreshDrugSkinTest(S, skinButton);
     const accessTags = document.querySelectorAll('#sheetList [data-access-summary]');

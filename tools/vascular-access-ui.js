@@ -24,6 +24,9 @@ async function main() {
 
     const rows = page.locator('#sheetList');
     const title = page.locator('#sheetTitle');
+    const give = rows.locator('#dGo');
+    const selectedRoute = rows.locator('[data-ri][aria-pressed="true"]');
+    const dose = rows.locator('#dMinus + div > span').first();
     const choose = name => rows.getByText(name, { exact: true }).click();
     const closeSheet = () => page.locator('#sheetClose').click();
     const advance = frames => page.evaluate(count => window.advanceSimulation(count), frames);
@@ -49,9 +52,9 @@ async function main() {
       await openOperationGroup(page, 'support');
       await choose('血管通路');
     };
-    const checkRoutineOptions = async () => {
+    const checkRoutineOptions = async (back = '返回操作') => {
       assert.deepEqual(await rows.locator('.drow .nm').allTextContents(),
-        ['外周静脉置管', '超声引导外周静脉置管', '骨内置管', '返回操作']);
+        ['外周静脉置管', '超声引导外周静脉置管', '骨内置管', back]);
       assert.doesNotMatch(await rows.innerText(), /概率|失败率|%|左侧|右侧|泵位|待执行|回执|血管良好|细弱|塌陷|肿胀|骨性标志|充盈|躁动/);
     };
 
@@ -80,30 +83,43 @@ async function main() {
     });
 
     await openDrug('对乙酰氨基酚', 'acetaminophen');
-    await page.locator('#dGo').click();
+    await give.click();
     assert.ok((await state()).given.some(order => order.id === 'acetaminophen'));
     assert.deepEqual((await state()).lines, []);
     await closeSheet();
 
-    await openDrug('去甲肾上腺素', 'norepi');
-    const defaultOrder = await page.locator('#dGo').innerText();
-    await page.locator('#dPlus').click();
-    assert.notEqual(await page.locator('#dGo').innerText(), defaultOrder);
+    const openIVDrug = async () => {
+      await openDrug('左甲状腺素', 'levothyroxine');
+      assert.equal(await selectedRoute.innerText(), '口服');
+      await choose('静推');
+      const defaultDose = await dose.innerText();
+      await rows.locator('#dPlus').click();
+      assert.notEqual(await dose.innerText(), defaultDose);
+    };
+    await openIVDrug();
+    const chosenDrugTitle = await title.innerText();
+    const chosenDose = await dose.innerText();
+    const checkDrugDraft = async () => {
+      assert.equal(await title.innerText(), chosenDrugTitle);
+      assert.equal(await selectedRoute.innerText(), '静推');
+      assert.equal(await dose.innerText(), chosenDose);
+    };
     const before = await state();
-    await page.locator('#dGo').click();
-    assert.match(await page.locator('#toast').innerText(), /到「操作」建立血管通路，完成后重新开药/);
-    assert.equal(await page.locator('#drugSearch').inputValue(), '去甲肾上腺素');
-    assert.equal(await page.locator('#dGo').count(), 0);
+    assert.equal(await give.innerText(), '前往建立通路');
+    await give.click();
+    assert.match(await title.innerText(), /^血管通路/);
+    await checkRoutineOptions('返回给药');
+    await choose('外周静脉置管');
+    assert.match(await title.innerText(), /^建立血管通路/);
+    await choose('取消');
+    await choose('返回给药');
+    await checkDrugDraft();
+    assert.equal(await give.innerText(), '前往建立通路');
     assert.deepEqual(await state(), before);
     await closeSheet();
 
     await page.locator('#ff').click();
     await openAccess();
-    await checkRoutineOptions();
-    await choose('外周静脉置管');
-    assert.match(await title.innerText(), /建立血管通路/);
-    assert.deepEqual(await state(), before);
-    await choose('取消');
     await checkRoutineOptions();
     await choose('外周静脉置管');
     await choose('确认建立');
@@ -129,6 +145,9 @@ async function main() {
     assert.ok((await state()).log.some(entry => /按压/.test(entry[1])));
     await closeSheet();
     await page.locator('#pause').click();
+    await openIVDrug();
+    await give.click();
+    assert.match(await title.innerText(), /^置管进度/);
     await advance(4);
     const failed = await state();
     assert.equal(failed.attempt, null);
@@ -136,42 +155,40 @@ async function main() {
     assert.equal(failed.cost - before.cost, 10);
     assert.deepEqual(failed.given, before.given);
     assert.ok(failed.log.some(entry => /外周静脉置管失败/.test(entry[1])));
+    await checkDrugDraft();
+    assert.equal(await give.innerText(), '前往建立通路');
 
-    await openAccess();
+    await give.click();
     await choose('骨内置管');
     await choose('确认建立');
     assert.match(await page.locator('#accessProgressText').innerText(), /剩余/);
-    await closeSheet();
-    assert.equal(await page.locator('#sheet').evaluate(node => node.classList.contains('on')), false);
-    const otherBefore = await page.evaluate(() => {
-      const game = window.__LIFE_GAME;
-      const other = game.beds.find(({ S }) => S !== game.S).S;
-      game.switchBed(other);
-      return { count: other.given.length, cost: other.cost };
-    });
     await advance(3);
-    assert.equal((await state()).given.length, otherBefore.count);
-    assert.equal((await state()).cost, otherBefore.cost);
-
-    await page.evaluate(index => window.__LIFE_GAME.switchBed(window.__LIFE_GAME.beds[index].S), testBed);
     const connected = await state();
     assert.equal(connected.available, true);
     assert.equal(connected.attempt, null);
     assert.deepEqual(connected.lines.map(line => line.type), ['io']);
     assert.deepEqual(connected.given, before.given);
     assert.equal(connected.norepi, 0);
+    await checkDrugDraft();
+    assert.match(await give.innerText(), /给予 左甲状腺素/);
+    await give.click();
+    const order = (await state()).given.at(-1);
+    assert.equal(order.id, 'levothyroxine');
+    assert.equal(order.route, '静推');
+    assert.equal(order.d, Number(chosenDose));
+    assert.equal(await page.locator('#drugSearch').inputValue(), '左甲状腺素');
+    await closeSheet();
     await openAccess();
     assert.ok(await rows.getByRole('button', { name: /^骨内置管/ }).isDisabled());
     assert.ok(await rows.getByRole('button', { name: /^外周静脉置管/ }).isEnabled());
     await closeSheet();
 
     await openDrug('去甲肾上腺素', 'norepi');
-    assert.equal(await page.locator('#dGo').innerText(), defaultOrder);
-    await page.locator('#dGo').click();
+    await give.click();
     assert.ok((await state()).norepi > 0);
     await closeSheet();
     await openDrug('多巴酚丁胺', 'dobutamine');
-    await page.locator('#dGo').click();
+    await give.click();
     const treated = await state();
     assert.ok(treated.dobutamine > 0);
     assert.deepEqual(treated.lines.map(line => line.type), ['io']);
@@ -190,6 +207,23 @@ async function main() {
     await choose('确认更换');
     assert.match(await title.innerText(), /置管进度/);
     assert.deepEqual((await state()).lines.map(line => line.type), ['io']);
+    const beforeSwitch = (await state()).t;
+    await closeSheet();
+    assert.equal(await page.locator('#sheet').evaluate(node => node.classList.contains('on')), false);
+    const otherBefore = await page.evaluate(() => {
+      const game = window.__LIFE_GAME;
+      const other = game.beds.find(({ S }) => S !== game.S).S;
+      game.switchBed(other);
+      return { count: other.given.length, cost: other.cost };
+    });
+    await advance(2);
+    assert.equal((await state()).given.length, otherBefore.count);
+    assert.equal((await state()).cost, otherBefore.cost);
+    await page.evaluate(index => window.__LIFE_GAME.switchBed(window.__LIFE_GAME.beds[index].S), testBed);
+    assert.ok((await state()).t > beforeSwitch);
+    await openOperationGroup(page, 'advanced');
+    await central.click();
+    assert.ok(await progress.evaluate(node => node.value) > 0);
     await advance(20);
     assert.ok(await page.locator('#sheet.on details[data-action-group="advanced"][open]').isVisible());
     const finished = await state();
@@ -207,7 +241,7 @@ async function main() {
     assert.match(pumpCards, /多巴酚丁胺/);
     assert.doesNotMatch(pumpCards, /通路|泵位|迁移/);
     assert.deepEqual(errors, []);
-    console.log('通路菜单、置管进度与重试、跨床推进、重新开药及共用一条通路通过。');
+    console.log('通路菜单、置管取消和重试、保留给药配置、跨床推进及共用一条通路通过。');
   } finally {
     await browser.close();
   }
